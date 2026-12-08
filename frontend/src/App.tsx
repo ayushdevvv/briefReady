@@ -13,6 +13,8 @@ import {
 } from 'lucide-react'
 import { api } from './api'
 import ScopeSimulationVisual from './ScopeSimulationVisual'
+import Landing from './Landing'
+import { CenterToast, LoadingSpinner } from './Feedback'
 import type {
   ActivityItem, BriefSection, GateStatus, ProjectListItem, ProjectState, QueueQuestion,
   Requirement, ReadinessData, ResponseRecord, Scenario, VersionRecord,
@@ -85,14 +87,6 @@ function EmptyState({ icon: Icon, title, detail, action }: { icon: LucideIcon; t
 function Modal({ open, title, children, onClose, wide = false }: { open: boolean; title: string; children: React.ReactNode; onClose: () => void; wide?: boolean }) {
   if (!open) return null
   return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}><div className={cn('modal', wide && 'modal-wide')}><div className="modal-header"><h2>{title}</h2><IconButton icon={X} label="Close" onClick={onClose} /></div>{children}</div></div>
-}
-
-function Toast({ message, kind, onClose }: { message: string; kind: 'success' | 'error' | 'info'; onClose: () => void }) {
-  useEffect(() => {
-    const timer = window.setTimeout(onClose, 4200)
-    return () => window.clearTimeout(timer)
-  }, [message, onClose])
-  return <div className={cn('toast', `toast-${kind}`)}><span>{kind === 'success' ? <CheckCircle2 size={17} /> : kind === 'error' ? <AlertCircle size={17} /> : <Info size={17} />}</span><p>{message}</p><button onClick={onClose} aria-label="Dismiss"><X size={15} /></button></div>
 }
 
 function GateCard({ title, gate, icon: Icon }: { title: string; gate: GateStatus; icon: LucideIcon }) {
@@ -382,7 +376,6 @@ function AgentStudioPage({ project, health, onRun, busy }: {
         ['05', 'Review', 'Prepare human approval package', <ClipboardCheck size={16} />],
       ].map(([number, label, detail, icon]) => <div className="agent-pipeline-step" key={String(label)}><span>{number}</span><div className="agent-pipeline-icon">{icon as React.ReactNode}</div><div><strong>{label as string}</strong><small>{detail as string}</small></div><i /></div>)}</div><div className="agent-pipeline-note"><LockKeyhole size={14} /> Research is treated as external context. Only exact source evidence or client verified decisions can support confirmed scope.</div></Card>
     </div>
-    {busy && <div className="agent-execution-overlay"><div className="agent-execution-card"><div className="agent-loader"><span /><span /><span /></div><strong>Running the scope workflow</strong><p>Planning the task, gathering context, reasoning through scenarios and checking evidence.</p><div className="agent-execution-steps"><span>Plan</span><i /><span>Research</span><i /><span>Reason</span><i /><span>Validate</span></div></div></div>}
     {run && <div className="agent-result-section">
       <div className="agent-result-header"><div><div className="eyebrow">LATEST REVIEW PACKAGE</div><h2>Agent findings</h2><p>{formatDate(run.created_at)} · {run.model} · {run.research_used ? 'Tavily research included' : 'Project context only'}</p></div><span className="agent-reviewed-pill"><ShieldCheck size={14} /> Review required</span></div>
       <Card className="agent-summary-card" padding="lg"><div><div className="eyebrow">SCOPE SYNTHESIS</div><p>{run.summary}</p></div><div className="agent-stage-track">{run.stages.map((stage) => <div key={stage.id} className="agent-stage"><span><Check size={12} /></span><strong>{stage.label}</strong><small>{stage.detail}</small></div>)}</div></Card>
@@ -533,6 +526,7 @@ function App() {
   const [readinessData, setReadinessData] = useState<ReadinessData | null>(null)
   const [queue, setQueue] = useState<QueueQuestion[]>([])
   const [health, setHealth] = useState<{ ai_enabled: boolean; model: string | null; groq_enabled: boolean; tavily_enabled: boolean; agent_model: string } | null>(null)
+  const [view, setView] = useState<'landing' | 'app'>('landing')
   const [page, setPage] = useState<Page>('workspace')
   const [persona, setPersona] = useState<Persona>('Freelancer')
   const [busy, setBusy] = useState(false)
@@ -770,7 +764,8 @@ function App() {
     } catch (err) { notify(err instanceof Error ? err.message : 'Project deletion failed.', 'error') } finally { setBusy(false) }
   }
 
-  if (loading) return <div className="app-loading"><div className="loading-mark">B</div><strong>BriefReady</strong><span>Preparing your workspace</span></div>
+  if (view === 'landing') return <Landing onLaunch={function launchApp() { setView('app'); window.scrollTo(0, 0) }} />
+  if (loading) return <LoadingSpinner fullScreen title="BriefReady" messages={['Preparing your workspace', 'Connecting to the API', 'Loading your projects', 'Almost ready']} />
   if (error) return <div className="connection-error"><div className="connection-card"><div className="brand-mark large">B</div><div className="eyebrow">WORKSPACE CONNECTION</div><h1>BriefReady could not reach the API.</h1><p>{error}</p><div className="connection-steps"><strong>Start the backend</strong><code>cd backend</code><code>python -m venv .venv</code><code>pip install -r requirements.txt</code><code>uvicorn app.main:app --reload</code></div><Button onClick={() => window.location.reload()} icon={RefreshCw}>Retry connection</Button></div></div>
   if (!project) return null
 
@@ -805,7 +800,8 @@ function App() {
       <footer className="app-footer"><span>BriefReady</span><span>Evidence first scope intelligence</span><span>Team NAVKALP · 2026</span></footer>
     </main>
     <Modal open={newProjectOpen} title="Create a project workspace" onClose={() => setNewProjectOpen(false)} wide><NewProjectForm onCreate={handleCreateProject} busy={busy} onCancel={() => setNewProjectOpen(false)} /></Modal>
-    {toast && <Toast message={toast.message} kind={toast.kind} onClose={() => setToast(null)} />}
+    {busy && <LoadingSpinner fullScreen title="BriefReady" />}
+    {toast && <CenterToast message={toast.message} kind={toast.kind} onClose={function closeToast() { setToast(null) }} />}
   </div>
 }
 
