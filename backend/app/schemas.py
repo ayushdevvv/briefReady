@@ -1,0 +1,233 @@
+from __future__ import annotations
+from datetime import datetime
+from typing import Literal, Any
+from pydantic import BaseModel, Field, ConfigDict
+
+RequirementStatus = Literal["confirmed", "unclear", "missing"]
+EvidenceState = Literal["source_confirmed", "client_verified", "ai_proposed", "unresolved"]
+QuestionStatus = Literal["open", "responded", "verified", "deferred", "not_applicable"]
+
+
+class Requirement(BaseModel):
+    id: str
+    title: str
+    description: str = ""
+    category: str = "Functionality"
+    status: RequirementStatus = "unclear"
+    evidence_state: EvidenceState = "unresolved"
+    evidence_quote: str = ""
+    evidence_start: int | None = None
+    evidence_end: int | None = None
+    evidence_source: Literal["request", "client_response", "none"] = "none"
+    evidence_response_id: str | None = None
+    confidence: float = 0.5
+    deliverable: str = ""
+    impact_area: str = "Scope"
+    mandatory_for_estimate: bool = False
+    mandatory_for_start: bool = False
+    tags: list[str] = Field(default_factory=list)
+    updated_at: str = ""
+
+
+class Scenario(BaseModel):
+    id: str
+    title: str
+    failure_chain: str
+    consequence: str
+    severity: int = Field(ge=1, le=5)
+    requirement_ids: list[str] = Field(default_factory=list)
+    question_ids: list[str] = Field(default_factory=list)
+    alternative_a: str = ""
+    alternative_b: str = ""
+    evidence_quote: str = ""
+    status: Literal["active", "resolved", "false_positive"] = "active"
+    residual_risk: str = ""
+    created_at: str = ""
+
+
+class Question(BaseModel):
+    id: str
+    requirement_id: str | None = None
+    text: str
+    context: str = ""
+    category: str = "Scope"
+    blocker: bool = False
+    applicability: Literal["applicable", "conditional", "not_applicable"] = "applicable"
+    prerequisite_question_ids: list[str] = Field(default_factory=list)
+    unlocks_question_ids: list[str] = Field(default_factory=list)
+    scenario_ids: list[str] = Field(default_factory=list)
+    severity: int = Field(default=3, ge=1, le=5)
+    effort: int = Field(default=2, ge=1, le=5)
+    effort_proposed: int = Field(default=2, ge=1, le=5)
+    effort_override_reason: str = ""
+    status: QuestionStatus = "open"
+    response_text: str = ""
+    selected_answer: str = ""
+    last_verified_answer: str = ""
+    verified_at: str | None = None
+    resolution_note: str = ""
+    sort_priority: float = 0
+
+
+class ResponseRecord(BaseModel):
+    id: str
+    question_id: str
+    text: str
+    selected_answer: str = ""
+    status: Literal["pending_review", "verified", "rejected"] = "pending_review"
+    created_at: str
+    reviewed_at: str | None = None
+    reviewer_note: str = ""
+
+
+class ActivityItem(BaseModel):
+    id: str
+    type: str
+    title: str
+    detail: str = ""
+    created_at: str
+
+
+class RevisionProposal(BaseModel):
+    id: str
+    title: str
+    reason: str
+    affected_requirement_ids: list[str] = Field(default_factory=list)
+    affected_scenario_ids: list[str] = Field(default_factory=list)
+    patch: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["pending", "approved", "dismissed"] = "pending"
+    created_at: str
+    reviewed_at: str | None = None
+
+
+class BriefSection(BaseModel):
+    summary: str = ""
+    objectives: str = ""
+    confirmed_scope: str = ""
+    deliverables: list[dict[str, Any]] = Field(default_factory=list)
+    pending_decisions: str = ""
+    exclusions: str = ""
+    assumptions: str = ""
+    acceptance_criteria: str = ""
+    timeline: str = "To be confirmed"
+    responsibilities: str = "To be confirmed"
+
+
+class VersionRecord(BaseModel):
+    id: str
+    version: int
+    label: str
+    note: str = ""
+    snapshot: dict[str, Any]
+    created_at: str
+    source: Literal["manual", "approved_revision", "verified_decision", "initial"] = "manual"
+
+
+class AgentRunRecord(BaseModel):
+    id: str
+    task: str
+    model: str
+    summary: str = ""
+    requirements: list[dict[str, Any]] = Field(default_factory=list)
+    risks: list[dict[str, Any]] = Field(default_factory=list)
+    decisions: list[dict[str, Any]] = Field(default_factory=list)
+    simulation_paths: list[dict[str, Any]] = Field(default_factory=list)
+    recommended_actions: list[dict[str, Any]] = Field(default_factory=list)
+    sources: list[dict[str, Any]] = Field(default_factory=list)
+    stages: list[dict[str, Any]] = Field(default_factory=list)
+    research_used: bool = False
+    created_at: str
+
+
+class AgentRunRequest(BaseModel):
+    task: str = Field(min_length=3, max_length=3000)
+    use_research: bool = True
+
+
+class ProjectState(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    id: str
+    name: str
+    client: str = ""
+    project_type: str = "Website"
+    request_text: str = ""
+    analysed: bool = False
+    analysis_engine: str = "rules"
+    analysis_note: str = ""
+    requirements: list[Requirement] = Field(default_factory=list)
+    scenarios: list[Scenario] = Field(default_factory=list)
+    questions: list[Question] = Field(default_factory=list)
+    responses: list[ResponseRecord] = Field(default_factory=list)
+    activities: list[ActivityItem] = Field(default_factory=list)
+    revision_proposals: list[RevisionProposal] = Field(default_factory=list)
+    brief: BriefSection = Field(default_factory=BriefSection)
+    versions: list[VersionRecord] = Field(default_factory=list)
+    agent_runs: list[AgentRunRecord] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+    revision: int = 1
+
+
+class CreateProjectRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    client: str = Field(default="", max_length=160)
+    project_type: str = "Website"
+    request_text: str = Field(min_length=20, max_length=30000)
+
+
+class UpdateProjectRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    client: str | None = Field(default=None, max_length=160)
+    project_type: str | None = None
+    request_text: str | None = Field(default=None, min_length=20, max_length=30000)
+
+
+class UpdateRequirementRequest(BaseModel):
+    title: str | None = None
+    description: str | None = None
+    status: RequirementStatus | None = None
+    deliverable: str | None = None
+    impact_area: str | None = None
+    mandatory_for_estimate: bool | None = None
+    mandatory_for_start: bool | None = None
+
+
+class ResponseRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=8000)
+    selected_answer: str = Field(default="", max_length=2000)
+
+
+class VerifyRequest(BaseModel):
+    response_id: str
+    approved: bool
+    selected_answer: str = Field(default="", max_length=2000)
+    reviewer_note: str = Field(default="", max_length=2000)
+
+
+class EffortRequest(BaseModel):
+    effort: int = Field(ge=1, le=5)
+    reason: str = Field(min_length=3, max_length=500)
+
+
+class PreviewRequest(BaseModel):
+    answer: str = Field(min_length=1, max_length=2000)
+
+
+class BriefUpdateRequest(BaseModel):
+    brief: BriefSection
+    note: str = "Updated project brief"
+
+
+class RevisionReviewRequest(BaseModel):
+    approved: bool
+    note: str = ""
+
+
+class ScenarioReviewRequest(BaseModel):
+    status: Literal["active", "false_positive"]
+    note: str = Field(default="", max_length=1000)
+
+
+class ApplicabilityRequest(BaseModel):
+    applicability: Literal["applicable", "not_applicable"]
+    reason: str = Field(min_length=3, max_length=1000)

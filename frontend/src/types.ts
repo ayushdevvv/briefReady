@@ -1,0 +1,205 @@
+export type RequirementStatus = 'confirmed' | 'unclear' | 'missing'
+export type EvidenceState = 'source_confirmed' | 'client_verified' | 'ai_proposed' | 'unresolved'
+export type QuestionStatus = 'open' | 'responded' | 'verified' | 'deferred' | 'not_applicable'
+
+export interface Requirement {
+  id: string
+  title: string
+  description: string
+  category: string
+  status: RequirementStatus
+  evidence_state: EvidenceState
+  evidence_quote: string
+  evidence_start: number | null
+  evidence_end: number | null
+  evidence_source: 'request' | 'client_response' | 'none'
+  evidence_response_id?: string | null
+  confidence: number
+  deliverable: string
+  impact_area: string
+  mandatory_for_estimate: boolean
+  mandatory_for_start: boolean
+  tags: string[]
+  updated_at: string
+}
+
+export interface Scenario {
+  id: string
+  title: string
+  failure_chain: string
+  consequence: string
+  severity: number
+  requirement_ids: string[]
+  question_ids: string[]
+  alternative_a: string
+  alternative_b: string
+  evidence_quote: string
+  status: 'active' | 'resolved' | 'false_positive'
+  residual_risk: string
+  created_at: string
+}
+
+export interface Question {
+  id: string
+  requirement_id: string | null
+  text: string
+  context: string
+  category: string
+  blocker: boolean
+  applicability: 'applicable' | 'conditional' | 'not_applicable'
+  prerequisite_question_ids: string[]
+  unlocks_question_ids: string[]
+  scenario_ids: string[]
+  severity: number
+  effort: number
+  effort_proposed: number
+  effort_override_reason: string
+  status: QuestionStatus
+  response_text: string
+  selected_answer: string
+  last_verified_answer: string
+  verified_at: string | null
+  resolution_note: string
+  sort_priority: number
+}
+
+export interface QueueQuestion extends Question {
+  rank: number | null
+  priority: number
+  marginal_coverage: number
+  new_scenario_ids: string[]
+  coverage_count: number
+  explanation: string
+  prerequisites_met: boolean
+}
+
+export interface ResponseRecord {
+  id: string
+  question_id: string
+  text: string
+  selected_answer: string
+  status: 'pending_review' | 'verified' | 'rejected'
+  created_at: string
+  reviewed_at: string | null
+  reviewer_note: string
+}
+
+export interface ActivityItem {
+  id: string
+  type: string
+  title: string
+  detail: string
+  created_at: string
+}
+
+export interface RevisionProposal {
+  id: string
+  title: string
+  reason: string
+  affected_requirement_ids: string[]
+  affected_scenario_ids: string[]
+  patch: Record<string, unknown>
+  status: 'pending' | 'approved' | 'dismissed'
+  created_at: string
+  reviewed_at: string | null
+}
+
+export interface Deliverable {
+  id: string
+  title: string
+  status: string
+  requirement_id?: string
+  checked: boolean
+}
+
+export interface BriefSection {
+  summary: string
+  objectives: string
+  confirmed_scope: string
+  deliverables: Deliverable[]
+  pending_decisions: string
+  exclusions: string
+  assumptions: string
+  acceptance_criteria: string
+  timeline: string
+  responsibilities: string
+}
+
+export interface VersionRecord {
+  id: string
+  version: number
+  label: string
+  note: string
+  snapshot: Record<string, any>
+  created_at: string
+  source: string
+}
+
+export interface ProjectState {
+  id: string
+  name: string
+  client: string
+  project_type: string
+  request_text: string
+  analysed: boolean
+  analysis_engine: string
+  analysis_note: string
+  requirements: Requirement[]
+  scenarios: Scenario[]
+  questions: Question[]
+  responses: ResponseRecord[]
+  activities: ActivityItem[]
+  revision_proposals: RevisionProposal[]
+  brief: BriefSection
+  versions: VersionRecord[]
+  agent_runs: AgentRunRecord[]
+  created_at: string
+  updated_at: string
+  revision: number
+}
+
+export interface GateStatus {
+  status: 'ready' | 'needs_decision' | 'blocked'
+  reasons: string[]
+  ready_count: number
+  total_criteria: number
+}
+
+export interface ReadinessData {
+  gates: {
+    estimate: GateStatus
+    development: GateStatus
+    open_blockers: number
+    conflicts: number
+  }
+  checks: { id: string; severity: 'error' | 'success' | 'warning'; title: string; detail: string }[]
+}
+
+export interface ProjectListItem {
+  id: string
+  name: string
+  client: string
+  project_type: string
+  updated_at: string
+  analysed: boolean
+  requirements: number
+  open_questions: number
+  estimate_status: GateStatus['status']
+  development_status: GateStatus['status']
+}
+
+export interface AgentRunRecord {
+  id: string
+  task: string
+  model: string
+  summary: string
+  requirements: Array<Record<string, any>>
+  risks: Array<Record<string, any>>
+  decisions: Array<Record<string, any>>
+  simulation_paths: Array<Record<string, any>>
+  recommended_actions: Array<Record<string, any>>
+  sources: Array<Record<string, any>>
+  stages: Array<Record<string, any>>
+  research_used: boolean
+  created_at: string
+}
