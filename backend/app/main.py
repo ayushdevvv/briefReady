@@ -65,12 +65,15 @@ def enforce_agent_rate_limit(request: Request):
     if len(window) >= settings.agent_max_runs_per_hour:
         raise HTTPException(status_code=429, detail="Guest agent usage limit reached. Try again later.")
     window.append(now)
-app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_credentials=False, allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"], allow_headers=["Content-Type", "X-Guest-ID"], max_age=600)
 
 # Anonymous workspaces use a random browser-generated ID. This is not authentication,
 # but it prevents accidental cross-browser data mixing in the guest-first product.
 @app.middleware("http")
 async def guest_workspace_context(request: Request, call_next):
+    # Browser CORS preflight requests intentionally do not include X-Guest-ID.
+    # Let the outer CORS middleware answer OPTIONS before guest validation runs.
+    if request.method == "OPTIONS":
+        return await call_next(request)
     if request.url.path.startswith("/api/") and request.url.path != "/api/health":
         guest_id = request.headers.get("x-guest-id", "")
         try:
@@ -83,6 +86,18 @@ async def guest_workspace_context(request: Request, call_next):
         finally:
             reset_current_guest_id(token)
     return await call_next(request)
+
+
+# Register CORS after the guest middleware so Starlette places it outermost.
+# This ensures preflight and error responses both carry the required CORS headers.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Guest-ID"],
+    max_age=600,
+)
 
 
 def read_state(record: ProjectRecord) -> ProjectState:
