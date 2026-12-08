@@ -314,7 +314,7 @@ function DecisionGraph({ project }: { project: ProjectState }) {
   visibleQuestions.forEach((q, index) => {
     nodes.push({ id: `q-${q.id}`, position: { x: 330, y: index * 116 }, data: { label: <div className="graph-node-content"><small>DECISION</small><strong>{q.text}</strong><StatusPill status={q.status} compact /></div> }, style: { width: 230, borderRadius: 9, padding: 12, border: `1px solid ${q.blocker ? '#e9c9a5' : '#dfe5eb'}`, background: q.status === 'verified' ? '#f1f8f5' : '#fff', boxShadow: '0 2px 6px rgba(17,34,54,.03)' } })
     if (q.requirement_id) edges.push({ id: `rq-${q.id}`, source: `req-${q.requirement_id}`, target: `q-${q.id}`, animated: false, style: { stroke: '#9aabb7', strokeWidth: 1.25 } })
-    q.prerequisite_question_ids.forEach((dependency) => edges.push({ id: `dep-${dependency}-${q.id}`, source: `q-${dependency}`, target: `q-${q.id}`, label: 'requires', labelStyle: { fontSize: 10, fill: '#73818f' }, style: { stroke: '#0f8f83', strokeWidth: 1.5, strokeDasharray: '4 4' } }))
+    q.prerequisite_question_ids.forEach((dependency) => edges.push({ id: `dep-${dependency}-${q.id}`, source: `q-${dependency}`, target: `q-${q.id}`, label: 'requires', labelStyle: { fontSize: 14, fill: '#73818f' }, style: { stroke: '#0f8f83', strokeWidth: 1.5, strokeDasharray: '4 4' } }))
   })
   visibleScenarios.forEach((s, index) => {
     nodes.push({ id: `s-${s.id}`, position: { x: 705, y: index * 136 }, data: { label: <div className="graph-node-content"><small>FAILURE SCENARIO · {s.severity}/5</small><strong>{s.title}</strong><StatusPill status={s.status} compact /></div> }, style: { width: 218, borderRadius: 9, padding: 12, border: '1px solid #e8dfe9', background: '#fff', boxShadow: '0 2px 6px rgba(17,34,54,.03)' } })
