@@ -6,13 +6,16 @@ type Props = {
   scenario: Scenario
   selectedPath: 'a' | 'b'
   previewActive?: boolean
+  onSelectPath?: (path: 'a' | 'b') => void
 }
 
-export default function ScopeSimulationVisual({ scenario, selectedPath, previewActive = false }: Props) {
+export default function ScopeSimulationVisual({ scenario, selectedPath, previewActive = false, onSelectPath }: Props) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const [webglUnavailable, setWebglUnavailable] = useState(false)
   const pathRef = useRef(selectedPath)
   const previewRef = useRef(previewActive)
+  const selectRef = useRef(onSelectPath)
+  selectRef.current = onSelectPath
 
   useEffect(() => { pathRef.current = selectedPath }, [selectedPath])
   useEffect(() => { previewRef.current = previewActive }, [previewActive])
@@ -160,22 +163,58 @@ export default function ScopeSimulationVisual({ scenario, selectedPath, previewA
     window.addEventListener('resize', resize)
     resize()
 
+    // Orbit / zoom / pick interactions
+    let yaw = 0, pitch = 0, zoom = 12.5
+    let dragging = false, moved = 0, lastX = 0, lastY = 0
+    const raycaster = new THREE.Raycaster()
+    const ndc = new THREE.Vector2()
+    const pickable = () => nodes.filter((n) => n.path !== 'source').map((n) => n.mesh)
+    const pick = (event: PointerEvent | MouseEvent) => {
+      const b = renderer.domElement.getBoundingClientRect()
+      ndc.set(((event.clientX - b.left) / b.width) * 2 - 1, -((event.clientY - b.top) / b.height) * 2 + 1)
+      raycaster.setFromCamera(ndc, camera)
+      const hit = raycaster.intersectObjects(pickable(), false)[0]
+      return hit ? nodes.find((n) => n.mesh === hit.object) : undefined
+    }
+    const onPointerDown = (event: PointerEvent) => { dragging = true; moved = 0; lastX = event.clientX; lastY = event.clientY; host.setPointerCapture?.(event.pointerId) }
     const onPointerMove = (event: PointerEvent) => {
       const bounds = host.getBoundingClientRect()
       pointerX = ((event.clientX - bounds.left) / bounds.width - 0.5) * 0.3
       pointerY = ((event.clientY - bounds.top) / bounds.height - 0.5) * 0.18
+      if (dragging) {
+        const dx = event.clientX - lastX, dy = event.clientY - lastY
+        moved += Math.abs(dx) + Math.abs(dy)
+        yaw += dx * 0.008
+        pitch = Math.max(-0.6, Math.min(0.8, pitch + dy * 0.006))
+        lastX = event.clientX; lastY = event.clientY
+      } else {
+        host.style.cursor = pick(event) ? 'pointer' : 'grab'
+      }
     }
+    const onPointerUp = (event: PointerEvent) => {
+      if (dragging && moved < 6) { const node = pick(event); if (node && node.path !== 'source') selectRef.current?.(node.path) }
+      dragging = false
+      host.releasePointerCapture?.(event.pointerId)
+    }
+    const onWheel = (event: WheelEvent) => { event.preventDefault(); zoom = Math.max(7, Math.min(18, zoom + event.deltaY * 0.01)) }
+    const onDouble = () => { yaw = 0; pitch = 0; zoom = 12.5 }
+    host.addEventListener('pointerdown', onPointerDown)
     host.addEventListener('pointermove', onPointerMove)
+    host.addEventListener('pointerup', onPointerUp)
+    host.addEventListener('pointercancel', onPointerUp)
+    host.addEventListener('wheel', onWheel, { passive: false })
+    host.addEventListener('dblclick', onDouble)
 
     const tick = (now: number) => {
-      if (reduceMotion) { renderer.render(scene, camera); return }
-      const t = (now - start) / 1000
+      const t = reduceMotion ? 0 : (now - start) / 1000
       const selected = pathRef.current
       const preview = previewRef.current
       currentX += (pointerY - currentX) * 0.035
       currentY += (pointerX - currentY) * 0.035
-      world.rotation.x = currentX + Math.sin(t * 0.22) * 0.018
-      world.rotation.y = currentY + Math.sin(t * 0.16) * 0.055
+      world.rotation.x = pitch + currentX + Math.sin(t * 0.22) * 0.018
+      world.rotation.y = yaw + currentY + Math.sin(t * 0.16) * 0.055
+      camera.position.z += (zoom - camera.position.z) * 0.12
+      camera.lookAt(0, 0.9, 0)
       world.position.y = Math.sin(t * 0.55) * 0.045
 
       nodes.forEach((node, index) => {
@@ -190,7 +229,7 @@ export default function ScopeSimulationVisual({ scenario, selectedPath, previewA
       curves.forEach(({ path, line }) => {
         const material = line.material as THREE.MeshStandardMaterial
         material.opacity = path === selected ? (preview ? 1 : 0.92) : 0.22
-        material.emissive = new THREE.Color(path === selected ? '#174e48' : '#000000')
+        material.emissive.set(path === selected ? '#174e48' : '#000000')
         material.emissiveIntensity = preview && path === selected ? 0.28 : 0.05
       })
       movingParticles.forEach((particle) => {
@@ -212,7 +251,12 @@ export default function ScopeSimulationVisual({ scenario, selectedPath, previewA
       cancelAnimationFrame(animationFrame)
       resizeObserver?.disconnect()
       window.removeEventListener('resize', resize)
+      host.removeEventListener('pointerdown', onPointerDown)
       host.removeEventListener('pointermove', onPointerMove)
+      host.removeEventListener('pointerup', onPointerUp)
+      host.removeEventListener('pointercancel', onPointerUp)
+      host.removeEventListener('wheel', onWheel)
+      host.removeEventListener('dblclick', onDouble)
       scene.traverse((object) => {
         const mesh = object as THREE.Mesh
         if (mesh.geometry) mesh.geometry.dispose()
@@ -238,7 +282,7 @@ export default function ScopeSimulationVisual({ scenario, selectedPath, previewA
         <div className="simulation-float-label simulation-path-a">PATH A · {scenario.alternative_a.split('.')[0].slice(0, 26)}</div>
         <div className="simulation-float-label simulation-path-b">PATH B · {scenario.alternative_b.split('.')[0].slice(0, 26)}</div>
       </div>
-      <div className="scope-simulation-legend"><span><i className="legend-source" />Original request</span><span><i className="legend-a" />Interpretation A</span><span><i className="legend-b" />Interpretation B</span><span className="scope-simulation-hint">Move pointer to inspect the model</span></div>
+      <div className="scope-simulation-legend"><span><i className="legend-source" />Original request</span><span><i className="legend-a" />Interpretation A</span><span><i className="legend-b" />Interpretation B</span><span className="scope-simulation-hint">Drag · scroll · click a node</span></div>
     </div>
   )
 }

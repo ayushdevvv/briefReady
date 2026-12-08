@@ -13,6 +13,7 @@ import {
 } from 'lucide-react'
 import { api, getAuthToken, setAuthToken } from './api'
 import ScopeSimulationVisual from './ScopeSimulationVisual'
+import { EvidenceMarkedText, ImpactGraph, MarkLegend, ProcessTrack, RiskFindingCard, WhatIfProcessCards, WHATIF_TICKS, useTicker } from './LabAnimations'
 import Landing from './Landing'
 import { CenterToast, LoadingSpinner } from './Feedback'
 import type {
@@ -301,8 +302,13 @@ function ScenarioCard({ scenario, index, onSelect, active }: { scenario: Scenari
   return <button className={cn('scenario-card', active && 'selected')} onClick={onSelect}><div className="scenario-top"><span className="scenario-index">0{index + 1}</span><StatusPill status={scenario.status} compact /><span className={cn('severity-tag', `severity-${scenario.severity}`)}>Severity {scenario.severity}/5</span></div><h3>{scenario.title}</h3><p>{scenario.consequence}</p><div className="scenario-footer"><span>{scenario.question_ids.length ? 'Linked clarification' : 'Evidence review'}</span><ChevronRight size={15} /></div></button>
 }
 
+const PREMORTEM_STEPS = ['Analyse original requirements', 'Identify ambiguous interpretations', 'Map requirement dependencies', 'Generate hypothetical scenarios', 'Prioritise clarification questions', 'Prepare failure paths']
+const LAB_TICKS = PREMORTEM_STEPS.length * 4
+
 function PremortemPage({ project, onReviewScenario }: { project: ProjectState; onReviewScenario: (scenarioId: string, status: 'active' | 'false_positive') => Promise<void> }) {
   const [selectedScenarioId, setSelectedScenarioId] = useState(project.scenarios[0]?.id || null)
+  const [runKey, setRunKey] = useState(1)
+  const labTick = useTicker(runKey, LAB_TICKS, 230)
   const activeScenario = project.scenarios.find((item) => item.id === selectedScenarioId) || project.scenarios[0]
   useEffect(() => { if (!project.scenarios.some((item) => item.id === selectedScenarioId)) setSelectedScenarioId(project.scenarios[0]?.id || null) }, [project.scenarios, selectedScenarioId])
   if (!project.analysed) return <div className="page-content"><SectionHeading title="Pre-mortem lab" description="Review possible failure paths before committing to the scope." /><EmptyState icon={ShieldAlert} title="Analyse a request first" detail="Potential failure paths will be based on the current project's findings." /></div>
@@ -310,12 +316,31 @@ function PremortemPage({ project, onReviewScenario }: { project: ProjectState; o
   const resolvedCount = project.scenarios.filter((item) => item.status === 'resolved').length
   const falsePositiveCount = project.scenarios.filter((item) => item.status === 'false_positive').length
   const linkedQuestion = project.questions.find((item) => activeScenario?.question_ids.includes(item.id))
+  const labStep = Math.min(PREMORTEM_STEPS.length - 1, Math.floor(labTick / 4))
+  const labRunning = labTick < LAB_TICKS
+  const markTotal = project.requirements.length + project.scenarios.length
+  const marksRevealed = labRunning ? Math.floor((labTick / 9) * markTotal) : markTotal
+  const cardsRevealed = labRunning ? Math.max(0, Math.floor((labTick - 11) / 2)) : project.scenarios.length
   return <div className="page-content">
     <SectionHeading eyebrow="PRE-MORTEM" title="Find the failure before it happens" description="Explore how a different reading of the same request could change delivery, cost or expectations." action={<span className="flagship-label"><ShieldCheck size={13}/> Reviewable scenarios</span>} />
     <div className="premortem-banner"><div className="banner-copy"><span className="banner-kicker">DELIVERY RISK REVIEW</span><h2>Look at the ways this project could miss expectations.</h2><p>Each scenario is a hypothesis tied to a requirement or unresolved decision. It never changes the confirmed scope by itself.</p></div><div className="banner-stat"><strong>{activeCount.toString().padStart(2,'0')}</strong><span>Active risks</span><div className="banner-stat-line"/></div><div className="banner-stat"><strong>{resolvedCount.toString().padStart(2,'0')}</strong><span>Resolved</span><div className="banner-stat-line"/></div></div>
     <div className="simulation-results-grid"><div><span>Active scenarios</span><strong>{activeCount}</strong><small>Need clarification or planning</small></div><div><span>Resolved scenarios</span><strong>{resolvedCount}</strong><small>Rechecked after review</small></div><div><span>Excluded scenarios</span><strong>{falsePositiveCount}</strong><small>Reviewed as not relevant</small></div><div><span>Evidence coverage</span><strong>{project.scenarios.filter((item)=>item.evidence_quote).length}/{project.scenarios.length}</strong><small>Linked to source wording</small></div></div>
-    <div className="scenario-section-heading"><div><h2>Potential failure paths</h2><p>Select a risk to inspect its cause, consequence and related decision.</p></div><span className="micro-label">{project.scenarios.length} scenarios</span></div>
-    {project.scenarios.length ? <div className="scenario-grid">{project.scenarios.map((scenario,index)=><ScenarioCard key={scenario.id} scenario={scenario} index={index} active={activeScenario?.id===scenario.id} onSelect={()=>setSelectedScenarioId(scenario.id)}/>)}</div> : <EmptyState icon={ShieldAlert} title="No failure paths identified" detail="The current request did not produce a material counterfactual scenario."/>}
+    <Card className="premortem-lab" padding="lg">
+      <div className="card-heading"><div><div className="eyebrow">ANNOTATED ANALYSIS SEQUENCE</div><h2>How BriefReady stress-tests the brief</h2><p className="muted">A transparent sequence from original evidence to reviewable failure paths.</p></div><Button variant="secondary" size="sm" icon={RotateCcw} onClick={() => setRunKey((k) => k + 1)} disabled={labRunning}>{labRunning ? 'Running pre-mortem' : 'Replay pre-mortem'}</Button></div>
+      <ProcessTrack steps={PREMORTEM_STEPS} active={labStep} done={!labRunning} />
+      <div className="lab-split">
+        <div className="lab-pane">
+          <div className="lab-pane-head"><div><small>SOURCE EVIDENCE</small><strong>Original client request</strong></div><span className="lab-tag">CLIENT REQUEST</span></div>
+          <EvidenceMarkedText text={project.request_text} requirements={project.requirements} scenarios={project.scenarios} revealed={marksRevealed} focusIds={activeScenario ? [activeScenario.id, ...activeScenario.requirement_ids] : []} />
+          <MarkLegend />
+          <div className="lab-rule"><Info size={14} /><div><strong>Evidence rule</strong><p>A failure path is a hypothesis. It stays outside confirmed scope until client evidence is recorded.</p></div></div>
+        </div>
+        <div className="lab-pane lab-pane-findings">
+          <div className="lab-pane-head"><div><small>{project.scenarios.length} FAILURE PATHS</small><strong>Generated pre-mortem findings</strong></div>{labRunning && <span className="lab-live"><i />Live</span>}</div>
+          {project.scenarios.length ? project.scenarios.map((scenario, index) => <RiskFindingCard key={scenario.id} scenario={scenario} index={index} ready={index < cardsRevealed} selected={activeScenario?.id === scenario.id} onSelect={() => setSelectedScenarioId(scenario.id)} />) : <EmptyState icon={ShieldAlert} title="No failure paths identified" detail="The current request did not produce a material counterfactual scenario." />}
+        </div>
+      </div>
+    </Card>
     {activeScenario && <div className="scenario-detail-grid pre-mortem-detail">
       <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">HOW IT COULD HAPPEN</div><h2>{activeScenario.title}</h2></div><span className={`severity-tag severity-${activeScenario.severity}`}>Severity {activeScenario.severity}/5</span></div><div className="failure-chain"><div className="chain-node"><span>01</span><strong>What was said</strong><p>{activeScenario.evidence_quote ? `“${activeScenario.evidence_quote}”` : 'A required detail is absent or open to interpretation.'}</p></div><div className="chain-arrow"><ArrowDownRight size={16}/></div><div className="chain-node"><span>02</span><strong>Possible assumption</strong><p>{activeScenario.failure_chain}</p></div><div className="chain-arrow"><ArrowDownRight size={16}/></div><div className="chain-node consequence"><span>03</span><strong>Potential impact</strong><p>{activeScenario.consequence}</p></div></div><div className="residual-risk"><AlertTriangle size={15}/><div><strong>What remains at risk</strong><p>{activeScenario.residual_risk || 'Review remaining decisions before confirming the delivery plan.'}</p></div></div></Card>
       <Card padding="lg"><div className="eyebrow">TWO POSSIBLE READINGS</div><h2 className="comparison-title">The same words, different outcomes</h2><div className="comparison-columns"><div className="interpretation interpretation-a"><span>OPTION A</span><h3>{activeScenario.alternative_a.split('.')[0] || 'Interpretation A'}</h3><p>{activeScenario.alternative_a}</p></div><div className="interpretation interpretation-b"><span>OPTION B</span><h3>{activeScenario.alternative_b.split('.')[0] || 'Interpretation B'}</h3><p>{activeScenario.alternative_b}</p></div></div><div className="scenario-question"><span className="question-dot"/><div><strong>Decision to clarify</strong><p>{linkedQuestion?.text || 'Review the related decision in the clarification queue.'}</p></div><button className="text-button" onClick={()=>window.dispatchEvent(new CustomEvent('briefready:navigate',{detail:'clarification'}))}>Open question <ArrowRight size={13}/></button></div><div className="scenario-review-actions">{activeScenario.status === 'false_positive' ? <><span className="muted small-text">Excluded from active risk review.</span><Button variant="secondary" size="sm" onClick={()=>onReviewScenario(activeScenario.id,'active')}>Restore scenario</Button></> : <><span className="muted small-text">Keep the audit trail while excluding an irrelevant scenario.</span><Button variant="secondary" size="sm" onClick={()=>onReviewScenario(activeScenario.id,'false_positive')}>Mark not relevant</Button></>}</div></Card>
@@ -331,13 +356,17 @@ function WhatIfPage({ project, onSimulate }: { project: ProjectState; onSimulate
   const [simulation, setSimulation] = useState<SimulationRecord | null>(null)
   const [assumptions, setAssumptions] = useState<string[]>([])
   const [running, setRunning] = useState(false)
+  const [procKey, setProcKey] = useState(0)
+  const procTick = useTicker(procKey, WHATIF_TICKS, 150)
   const selectedScenario = project.scenarios.find((item) => item.id === selectedScenarioId) || project.scenarios[0]
   useEffect(() => { if (!project.scenarios.some((item) => item.id === selectedScenarioId)) setSelectedScenarioId(project.scenarios[0]?.id || null) }, [project.scenarios, selectedScenarioId])
   const runSimulation = async () => {
     if (!selectedScenario) return
     setRunning(true)
+    setSimulation(null)
+    setProcKey((k) => k + 1)
     try {
-      const result = await onSimulate(selectedScenario.id, selectedPath, answer.trim())
+      const [result] = await Promise.all([onSimulate(selectedScenario.id, selectedPath, answer.trim()), new Promise((r) => setTimeout(r, WHATIF_TICKS * 150 + 200))])
       if (result?.simulation) {
         setSimulation(result.simulation)
         setAssumptions(result.assumptions || [])
@@ -350,10 +379,10 @@ function WhatIfPage({ project, onSimulate }: { project: ProjectState; onSimulate
     {project.scenarios.length > 0 && <div className="whatif-scenario-picks">{project.scenarios.map((scenario, index) => <button key={scenario.id} className={selectedScenario?.id === scenario.id ? 'selected' : ''} onClick={() => { setSelectedScenarioId(scenario.id); setSimulation(null); setSelectedPath('a') }}><span>CASE {String(index + 1).padStart(2, '0')}</span><strong>{scenario.title}</strong><small>Impact {scenario.severity}/5</small></button>)}</div>}
     {selectedScenario ? <Card className="visual-simulation-card whatif-visual-card" padding="lg">
       <div className="visual-simulation-heading"><div><div className="eyebrow">SCOPE COMPARISON</div><h2>{selectedScenario.title}</h2><p>{selectedScenario.failure_chain}</p></div><div className="visual-path-switch"><button className={selectedPath === 'a' ? 'active' : ''} onClick={() => { setSelectedPath('a'); setSimulation(null) }}>Possible path A</button><button className={selectedPath === 'b' ? 'active' : ''} onClick={() => { setSelectedPath('b'); setSimulation(null) }}>Possible path B</button></div></div>
-      <ScopeSimulationVisual scenario={selectedScenario} selectedPath={selectedPath} previewActive={Boolean(simulation)}/>
       <div className="whatif-outcome-cards"><div className="whatif-outcome-card outcome-a"><span>{selectedPath === 'a' ? 'SELECTED INTERPRETATION' : 'ALTERNATIVE INTERPRETATION'}</span><h3>{selectedScenario.alternative_a.split('.')[0] || 'Option A'}</h3><p>{selectedScenario.alternative_a}</p></div><div className="whatif-outcome-card outcome-b"><span>{selectedPath === 'b' ? 'SELECTED INTERPRETATION' : 'ALTERNATIVE INTERPRETATION'}</span><h3>{selectedScenario.alternative_b.split('.')[0] || 'Option B'}</h3><p>{selectedScenario.alternative_b}</p></div></div>
       <div className="simulation-run-panel"><div className="form-field"><label htmlFor="simulation-answer">Optional answer or assumption</label><textarea id="simulation-answer" className="text-area" rows={2} value={answer} onChange={(event) => { setAnswer(event.target.value); setSimulation(null) }} placeholder="e.g. Customers should browse products only. No online checkout is needed."/></div><Button icon={Zap} onClick={() => void runSimulation()} disabled={running}>{running ? 'Calculating impact' : 'Calculate scope impact'}</Button></div>
     </Card> : <EmptyState icon={GitCompareArrows} title="No scenarios to compare" detail="There are no alternative scope paths in this analysis."/>}
+    {selectedScenario && (running || simulation) && <section className="whatif-process-section"><div className="analysis-results-heading"><div><div className="eyebrow">SIMULATION PIPELINE</div><h2>{running ? 'Processing the selected branch' : 'Branch processed'}</h2><p>Each stage runs against this project's findings. Nothing here changes confirmed scope.</p></div></div><WhatIfProcessCards tick={procTick} path={selectedPath} finished={!running && Boolean(simulation)} /></section>}
     {simulation && <section className="simulation-quantified-results">
       <div className="analysis-results-heading"><div><div className="eyebrow">SIMULATION RESULTS</div><h2>{simulation.label}</h2><p>Projected changes for the selected branch. This is an indicative planning model, not a quote.</p></div><StatusPill status="ai_proposed"/></div>
       <div className="simulation-metric-grid">
@@ -362,12 +391,14 @@ function WhatIfPage({ project, onSimulate }: { project: ProjectState; onSimulate
         <div className="simulation-metric"><span>Connected decisions</span><strong>{simulation.metrics.connected_decisions}</strong><small>Upstream and downstream links</small></div>
         <div className="simulation-metric"><span>Risk exposure</span><strong>{simulation.metrics.risk_exposure_before} → {simulation.metrics.risk_exposure_projected}</strong><small>Severity points, not probability</small></div>
       </div>
+      <Card padding="lg" className="impact-graph-card"><div className="card-heading"><div><div className="eyebrow">IMPACT GRAPH</div><h2>How this branch moves risk and scope</h2></div><span className="micro-label">Path {simulation.path.toUpperCase()}</span></div><ImpactGraph simulation={simulation} /></Card>
       <div className="simulation-detail-grid">
         <Card padding="lg"><div className="eyebrow">DELIVERABLE CHANGES</div><h2>What could be added or removed</h2><div className="simulation-change-list">{simulation.changes.deliverables_added.map((item) => <div className="simulation-change added" key={`a-${item}`}><Plus size={14}/>{item}</div>)}{simulation.changes.deliverables_removed.map((item) => <div className="simulation-change removed" key={`r-${item}`}><X size={14}/>{item}</div>)}{!simulation.changes.deliverables_added.length && !simulation.changes.deliverables_removed.length && <p className="muted">No direct deliverable change identified for this branch.</p>}</div></Card>
         <Card padding="lg"><div className="eyebrow">DEPENDENCIES & RESIDUAL RISK</div><h2>What remains connected</h2><div className="simulation-change-list">{simulation.changes.dependency_effects.map((item, index) => <div className="simulation-change" key={index}><GitBranch size={14}/>{item}</div>)}{!simulation.changes.dependency_effects.length && <p className="muted">No additional dependency path was identified.</p>}</div><div className="residual-risk"><AlertTriangle size={15}/><div><strong>Residual risk</strong><p>{simulation.changes.residual_risk}</p></div></div></Card>
       </div>
       <Card padding="lg"><div className="eyebrow">HOW TO READ THESE NUMBERS</div><div className="simulation-assumptions">{assumptions.map((item, index) => <p key={index}><Info size={13}/>{item}</p>)}</div></Card>
     </section>}
+    {selectedScenario && <Card padding="lg" className="whatif-3d-card"><div className="card-heading"><div><div className="eyebrow">INTERACTIVE 3D MAP</div><h2>Explore both interpretations in space</h2><p className="muted">Drag to rotate, scroll to zoom, click a node to switch path, double-click to reset.</p></div></div><ScopeSimulationVisual scenario={selectedScenario} selectedPath={selectedPath} previewActive={Boolean(simulation)} onSelectPath={(path) => { if (path !== selectedPath) { setSelectedPath(path); setSimulation(null) } }}/></Card>}
     {project.simulations?.length > 0 && <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">SAVED EXPLORATIONS</div><h2>Recent what-if runs</h2></div><span className="micro-label">{project.simulations.length} saved</span></div><div className="simulation-history-list">{project.simulations.slice(0, 8).map((item) => <div className="simulation-history-row" key={item.id}><div><strong>{item.label}</strong><span>{formatDate(item.created_at)} · Path {item.path.toUpperCase()}</span></div><strong>{item.metrics.planning_effort_low_hours}–{item.metrics.planning_effort_high_hours}h</strong></div>)}</div></Card>}
     <div className="bottom-trust"><ShieldCheck size={15}/> Simulations are saved for reference only. They never update confirmed scope, client decisions or readiness gates.</div>
   </div>
