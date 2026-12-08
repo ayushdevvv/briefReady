@@ -5,7 +5,7 @@ import {
   CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardCheck, ClipboardCopy,
   Clock3, Command, Copy, Download, ExternalLink, FileCheck2, FileClock, FileQuestion, FileText,
   Filter, GitBranch, GitCommitHorizontal, GitCompareArrows, Info, Layers3, Lightbulb,
-  ListChecks, LockKeyhole, Menu, MoreHorizontal, Network, PanelLeftClose, Plus, RefreshCw,
+  ListChecks, LockKeyhole, Menu, MoreHorizontal, Network, Plus, RefreshCw,
   RotateCcw, Search, Send, Settings2, ShieldAlert, ShieldCheck, SlidersHorizontal,
   Sparkles, Target, Trash2, UserRound, Users, WandSparkles, X, Zap, MessageSquare,
   Mail, LogIn, UserPlus, LogOut, Globe2, ClipboardList,
@@ -26,15 +26,15 @@ import type {
 type Page = 'overview' | 'analyse' | 'whatif' | 'premortem' | 'clarification' | 'communication' | 'review' | 'assurance' | 'settings'
 
 const navItems: { id: Page; label: string; icon: LucideIcon; section?: string }[] = [
-  { id: 'overview', label: 'Overview', icon: BriefcaseBusiness, section: 'Workspace' },
-  { id: 'analyse', label: 'Analyse', icon: FileCheck2, section: 'Project tools' },
+  { id: 'overview', label: 'Overview', icon: BriefcaseBusiness },
+  { id: 'analyse', label: 'Analyse', icon: FileCheck2 },
   { id: 'whatif', label: 'What-if simulation', icon: GitCompareArrows },
   { id: 'premortem', label: 'Pre-mortem lab', icon: ShieldAlert },
   { id: 'clarification', label: 'Clarifications', icon: MessageSquare },
   { id: 'communication', label: 'Client messages', icon: Mail },
-  { id: 'review', label: 'Deeper review', icon: Sparkles },
   { id: 'assurance', label: 'Scope & brief', icon: ClipboardCheck },
-  { id: 'settings', label: 'Settings', icon: Settings2, section: 'Workspace' },
+  { id: 'review', label: 'Research arena', icon: Sparkles },
+  { id: 'settings', label: 'Settings', icon: Settings2, section: 'Account' },
 ]
 
 const STARTER_REQUEST = 'We need a modern website for our business. Visitors should be able to learn about our services, request an appointment, and make payments online. We need an admin area to manage requests and update website content. The website should work well on mobile devices. We would like to launch as soon as practical.'
@@ -458,8 +458,14 @@ function DeeperReviewPage({ project, onRun, onReview, busy }: { project: Project
   const [reviewNote, setReviewNote] = useState<Record<string, string>>({})
   const run = async () => { await onRun(task, useResearch) }
   return <div className="page-content deeper-review-page">
-    <SectionHeading eyebrow="DEEPER REVIEW" title="Take a closer look at this project" description="Ask for another perspective on the current brief. Findings remain suggestions until you review them."/>
+    <SectionHeading eyebrow="RESEARCH ARENA" title="Take a closer look at this project" description="Ask for another perspective on the current brief. Findings remain suggestions until you review them."/>
     <Card padding="lg" className="deeper-review-launch"><div className="card-heading"><div><div className="eyebrow">REVIEW REQUEST</div><h2>What should we investigate?</h2><p>Focus the review on the areas that matter for this project.</p></div><span className="communication-icon"><Sparkles size={18}/></span></div><textarea className="text-area review-task-input" rows={4} value={task} onChange={(event) => setTask(event.target.value)} placeholder="Describe what you want reviewed..."/><label className="research-toggle"><input type="checkbox" checked={useResearch} onChange={(event) => setUseResearch(event.target.checked)}/><span><strong>Include public reference research</strong><small>Use relevant public guidance as context. It will never be treated as client evidence.</small></span><Globe2 size={18}/></label><Button icon={Sparkles} onClick={() => void run()} disabled={busy || task.trim().length < 3}>{busy ? 'Preparing your review' : 'Run deeper review'}</Button></Card>
+    <div className="deeper-review-heading"><div><div className="eyebrow">FROM YOUR ANALYSIS</div><h2>What to research next</h2><p>Built from this project's saved findings. No web research or AI run is needed.</p></div></div>
+    <div className="arena-board">{([
+      ['Highest risks', [...project.scenarios].filter((item) => item.status === 'active').sort((x, y) => y.severity - x.severity).map((item) => [item.title, item.consequence])],
+      ['Open decisions', [...project.questions].filter((item) => !['verified', 'not_applicable'].includes(item.status)).sort((x, y) => y.severity - x.severity).map((item) => [item.text, item.context])],
+      ['Requirements to check', project.requirements.map((item) => [item.title, item.description])],
+    ] as [string, string[][]][]).map(([title, rows]) => <Card padding="lg" key={title}><h3>{title}</h3>{rows.length ? rows.slice(0, 5).map(([name, detail], index) => <button type="button" className="arena-row" key={index} title="Use as the review focus" onClick={() => setTask(`Investigate this for the project: ${name}`)}><strong>{name}</strong><small>{detail}</small></button>) : <p className="muted">{project.analysed ? 'Nothing outstanding.' : 'Analyse the request to fill this list.'}</p>}</Card>)}</div>
     <div className="deeper-review-heading"><div><div className="eyebrow">SAVED REVIEW RESULTS</div><h2>Review history</h2><p>Each run stays attached to this project. Recommendations do not silently alter the brief.</p></div><span className="micro-label">{project.agent_runs?.length || 0} saved reviews</span></div>
     {project.agent_runs?.length ? <div className="deeper-review-list">{project.agent_runs.map((item) => <Card padding="lg" className="deeper-review-result" key={item.id}><div className="card-heading"><div><div className="eyebrow">{formatDate(item.created_at)}</div><h2>{item.task}</h2><p>{item.summary}</p></div><StatusPill status={item.review_status || 'pending'}/></div><div className="review-stage-track">{item.stages.map((stage, index) => {
       const stageKey = String(stage.id || '').toLowerCase()
@@ -825,7 +831,7 @@ function App() {
 
   const handleAgentRun = async (task: string, useResearch: boolean) => {
     if (!project) return null
-    return await runAction(() => api.runAgent(project.id, task, useResearch), 'Deeper review saved.')
+    return await runAction(() => api.runAgent(project.id, task, useResearch), 'Research saved.')
   }
 
   const handleAgentReview = async (runId: string, status: 'reviewed' | 'dismissed', note: string) => {
@@ -1050,13 +1056,12 @@ function App() {
   return <div className="app-shell">
     {mobileNavOpen && <button type="button" className="sidebar-backdrop" aria-label="Close navigation" onClick={()=>setMobileNavOpen(false)}/>}
     <aside className={cn('sidebar', sidebarCollapsed && 'sidebar-collapsed', mobileNavOpen && 'sidebar-mobile-open')}>
-      <div className="sidebar-brand"><div className="brand-mark">B</div><div className="brand-wordmark"><strong>BriefReady</strong><span>PROJECT WORKSPACE</span></div><button className="collapse-control" onClick={()=>mobileNavOpen ? setMobileNavOpen(false) : setSidebarCollapsed((value)=>!value)} aria-label={mobileNavOpen ? 'Close navigation' : 'Collapse navigation'}><PanelLeftClose size={16}/></button></div>
-      <div className="sidebar-project"><div className="project-avatar">{project.name.slice(0,1).toUpperCase()}</div><div className="sidebar-project-copy"><span>Current project</span><select aria-label="Current project" value={project.id} onChange={(event)=>void handleSwitchProject(event.target.value)}>{projects.map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></div><ChevronDown size={14}/></div>
+      <div className="sidebar-brand"><div className="brand-mark">B</div><div className="brand-wordmark"><strong>BriefReady</strong><span>PROJECT WORKSPACE</span></div><button className="collapse-control" onClick={()=>mobileNavOpen ? setMobileNavOpen(false) : setSidebarCollapsed((value)=>!value)} aria-label={mobileNavOpen ? 'Close navigation' : 'Collapse navigation'}><Menu size={18}/></button></div>
       <nav className="sidebar-nav">{navItems.map((item)=><div key={item.id}>{item.section&&<div className="nav-section-label">{item.section}</div>}<button className={cn('nav-item',page===item.id&&'active')} onClick={()=>{setPage(item.id);setMobileNavOpen(false)}}><item.icon size={17}/><span>{item.label}</span>{item.id==='clarification'&&openQuestions>0&&<b>{openQuestions}</b>}</button></div>)}</nav>
       <div className="sidebar-bottom"><div className="sidebar-help"><div className="help-icon"><ShieldCheck size={15}/></div><div><strong>Your work is saved</strong><span>Return to this browser to continue</span></div></div><div className="team-identity account-identity"><div className="team-avatar">{account ? (account.display_name || account.email).slice(0,1).toUpperCase() : 'G'}</div><div><strong>{account ? (account.display_name || 'Your account') : 'Guest workspace'}</strong><span>{account ? account.email : 'Your projects stay in this browser'}</span></div>{account ? <button className="account-mini-action" onClick={handleLogout} title="Sign out" aria-label="Sign out"><LogOut size={15}/></button> : <button className="account-mini-action" onClick={()=>setAccountModalOpen(true)} title="Save across devices" aria-label="Save across devices"><UserPlus size={15}/></button>}</div></div>
     </aside>
     <main className="main-shell">
-      <header className="topbar"><div className="topbar-left"><button className="mobile-nav-toggle" type="button" onClick={()=>setMobileNavOpen(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="breadcrumb"><span>BriefReady</span><ChevronRight size={13}/><strong>{project.name}</strong>{selectedNav&&<><ChevronRight size={13}/><span>{selectedNav.label}</span></>}</div></div><div className="topbar-right"><span className={cn('save-state',busy&&'save-state-busy')}>{busy?<RefreshCw size={12} className="spinner-icon"/>:<span/>}{busy?'Working':'Saved'}</span><button className="account-top-action" onClick={()=>account ? handleLogout() : setAccountModalOpen(true)}>{account ? <><UserRound size={13}/>{account.display_name || account.email}<LogOut size={12}/></> : <><UserPlus size={13}/>Save across devices</>}</button></div></header>
+      <header className="topbar"><div className="topbar-left"><button className="mobile-nav-toggle" type="button" onClick={()=>window.matchMedia('(max-width: 820px)').matches ? setMobileNavOpen((open)=>!open) : setSidebarCollapsed((value)=>!value)} aria-label="Open or close navigation" aria-expanded={mobileNavOpen || !sidebarCollapsed}><Menu size={20}/></button><div className="breadcrumb"><span>BriefReady</span><ChevronRight size={13}/><strong>{project.name}</strong>{selectedNav&&<><ChevronRight size={13}/><span>{selectedNav.label}</span></>}</div></div><div className="topbar-right"><span className={cn('save-state',busy&&'save-state-busy')}>{busy?<RefreshCw size={12} className="spinner-icon"/>:<span/>}{busy?'Working':'Saved'}</span><button className="account-top-action" onClick={()=>account ? handleLogout() : setAccountModalOpen(true)}>{account ? <><UserRound size={13}/>{account.display_name || account.email}<LogOut size={12}/></> : <><UserPlus size={13}/>Save across devices</>}</button></div></header>
       <div className="workspace-bar"><div className="workspace-bar-left"><span className="workspace-type">{project.project_type}</span><span className="workspace-dot">•</span><span className="workspace-client">{project.client||'No client added'}</span><span className="workspace-dot">•</span><span className="workspace-date">Updated {formatDate(project.updated_at)}</span></div><div className="workspace-bar-right"><span className="revision-label">REV {String(project.revision).padStart(3,'0')}</span><Button variant="secondary" size="sm" icon={Plus} onClick={()=>setNewProjectOpen(true)}>New project</Button></div></div>
       {page==='overview'&&<OverviewPage project={project} readinessData={readinessData} onNavigate={setPage}/>}
       {page==='analyse'&&<AnalysePage project={project} onAnalyse={handleAnalyse} onSaveDraft={handleSaveDraft} onUpdateRequirement={handleRequirementUpdate} onNavigate={setPage} busy={busy} savingDraft={savingDraft}/>}
