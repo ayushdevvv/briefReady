@@ -20,7 +20,7 @@ from .schemas import (
     Requirement, ResponseRecord, ApplicabilityRequest, AgentRunRequest, AgentRunRecord,
 )
 from .engine import (
-    create_state, create_sample_request, analyse_rules, add_activity, uid, now_iso,
+    create_state, analyse_rules, add_activity, uid, now_iso,
     clarification_queue, readiness, consistency_checks, build_brief_markdown,
     make_version, create_revision_proposal, quote_span, refresh_brief_evidence,
 )
@@ -137,7 +137,7 @@ def health(db: Session = Depends(get_db)):
         db.execute(text("SELECT 1"))
     except Exception as exc:
         raise HTTPException(status_code=503, detail="Database health check failed") from exc
-    return {"status": "ok", "service": "BriefReady API", "database": "ok", "ai_enabled": bool(settings.groq_api_key or settings.gemini_api_key), "model": settings.groq_model if settings.groq_api_key else (settings.gemini_model if settings.gemini_api_key else None), "groq_enabled": bool(settings.groq_api_key), "tavily_enabled": bool(settings.tavily_api_key), "agent_model": settings.groq_model}
+    return {"status": "ok", "service": "BriefReady", "database": "ok"}
 
 
 @app.get("/api/projects")
@@ -157,16 +157,6 @@ def list_projects(db: Session = Depends(get_db)):
 @app.post("/api/projects", status_code=201)
 def create_project(payload: CreateProjectRequest, db: Session = Depends(get_db)):
     state = create_state(payload.name, payload.client, payload.project_type, payload.request_text)
-    record = ProjectRecord(id=state.id, guest_id=get_current_guest_id(), name=state.name, client=state.client, project_type=state.project_type,
-        request_text=state.request_text, state_json=state.model_dump_json(), revision=1)
-    db.add(record)
-    db.commit()
-    return state
-
-
-@app.post("/api/projects/sample", status_code=201)
-def create_sample(db: Session = Depends(get_db)):
-    state = create_state("BloomCart Website", "BloomCart", "Website", create_sample_request())
     record = ProjectRecord(id=state.id, guest_id=get_current_guest_id(), name=state.name, client=state.client, project_type=state.project_type,
         request_text=state.request_text, state_json=state.model_dump_json(), revision=1)
     db.add(record)

@@ -62,11 +62,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
-  health: () => request<{ status: string; ai_enabled: boolean; model: string | null; groq_enabled: boolean; tavily_enabled: boolean; agent_model: string }>('/health'),
   listProjects: () => request<ProjectListItem[]>('/projects'),
   getProject: (id: string) => request<ProjectState>(`/projects/${id}`),
   createProject: (data: { name: string; client: string; project_type: string; request_text: string }) => request<ProjectState>('/projects', { method: 'POST', body: JSON.stringify(data) }),
-  createSample: () => request<ProjectState>('/projects/sample', { method: 'POST' }),
   updateProject: (id: string, data: Record<string, unknown>) => request<ProjectState>(`/projects/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   deleteProject: (id: string) => request(`/projects/${id}`, { method: 'DELETE' }),
   resetProject: (id: string) => request<ProjectState>(`/projects/${id}/reset`, { method: 'POST' }),

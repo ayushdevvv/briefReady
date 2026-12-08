@@ -1,7 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { ReactFlow, Background, Controls, MiniMap, type Edge, type Node } from '@xyflow/react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
-  Activity, AlertCircle, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, Bot,
+  Activity, AlertCircle, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight,
   BadgeCheck, BookOpen, Boxes, BriefcaseBusiness, CalendarClock, Check, CheckCheck,
   CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardCheck, ClipboardCopy,
   Clock3, Command, Copy, Download, ExternalLink, FileCheck2, FileClock, FileQuestion, FileText,
@@ -21,22 +20,32 @@ import type {
 } from './types'
 
 
-type Page = 'workspace' | 'requirements' | 'premortem' | 'agent' | 'clarification' | 'assurance' | 'settings'
-type Persona = 'Freelancer' | 'Agency' | 'Project lead' | 'Client'
+type Page = 'overview' | 'analyse' | 'whatif' | 'premortem' | 'clarification' | 'assurance' | 'settings'
 
-const navItems: { id: Page; label: string; icon: LucideIcon; section?: string; hint?: string }[] = [
-  { id: 'workspace', label: 'Project workspace', icon: BriefcaseBusiness, section: 'Workspace' },
-  { id: 'requirements', label: 'Requirement intelligence', icon: FileCheck2, section: 'Project tools' },
-  { id: 'premortem', label: 'AI pre mortem lab', icon: ShieldAlert, hint: 'Flagship' },
-  { id: 'agent', label: 'Agent studio', icon: Bot, hint: 'LangGraph' },
-  { id: 'clarification', label: 'Clarification centre', icon: MessageSquare },
-  { id: 'assurance', label: 'Scope assurance', icon: ClipboardCheck },
+const navItems: { id: Page; label: string; icon: LucideIcon; section?: string }[] = [
+  { id: 'overview', label: 'Overview', icon: BriefcaseBusiness, section: 'Workspace' },
+  { id: 'analyse', label: 'Analyse', icon: FileCheck2, section: 'Project tools' },
+  { id: 'whatif', label: 'What-if simulation', icon: GitCompareArrows },
+  { id: 'premortem', label: 'Pre-mortem lab', icon: ShieldAlert },
+  { id: 'clarification', label: 'Clarifications', icon: MessageSquare },
+  { id: 'assurance', label: 'Scope & brief', icon: ClipboardCheck },
   { id: 'settings', label: 'Settings', icon: Settings2, section: 'Workspace' },
 ]
+
+const STARTER_REQUEST = 'We need a modern website for our business. Visitors should be able to learn about our services, request an appointment, and make payments online. We need an admin area to manage requests and update website content. The website should work well on mobile devices. We would like to launch as soon as practical.'
 
 
 function cn(...parts: Array<string | false | undefined | null>) {
   return parts.filter(Boolean).join(' ')
+}
+
+function titleFromRequest(value: string) {
+  const firstSentence = value.trim().split(/[\n.!?]/, 1)[0] || ''
+  const cleaned = firstSentence.replace(/^(?:we\s+(?:need|want|would like)|i\s+(?:need|want)|please|can you|could you|build|create|develop|make)\s+/i, '').trim()
+  const compact = cleaned.split(/\s+/).slice(0, 7).join(' ').replace(/[,:;]+$/, '')
+  if (!compact) return 'New project'
+  const bounded = compact.length > 56 ? `${compact.slice(0, 53).trimEnd()}…` : compact
+  return bounded.charAt(0).toUpperCase() + bounded.slice(1)
 }
 
 function formatDate(value?: string | null) {
@@ -114,65 +123,113 @@ function WorkflowRail({ project }: { project: ProjectState }) {
   return <div className="workflow-rail">{steps.map((step, index) => <div className={cn('workflow-step', step.ready && 'is-complete')} key={step.label}><span className="workflow-index">{step.ready ? <Check size={12} /> : String(index + 1).padStart(2, '0')}</span><span>{step.label}</span>{index < steps.length - 1 && <span className="workflow-connector" />}</div>)}</div>
 }
 
-function WorkspacePage({ project, readinessData, onAnalyse, onNavigate, busy }: {
-  project: ProjectState; readinessData: ReadinessData | null; onAnalyse: (requestText: string) => void; onNavigate: (page: Page) => void; busy: boolean
+function OverviewPage({ project, readinessData, onNavigate }: {
+  project: ProjectState
+  readinessData: ReadinessData | null
+  onNavigate: (page: Page) => void
 }) {
-  const [draft, setDraft] = useState(project.request_text)
-  useEffect(() => setDraft(project.request_text), [project.id, project.request_text])
-  const unanswered = project.questions.filter((q) => q.status !== 'verified' && q.status !== 'not_applicable')
-  const pendingRevisions = project.revision_proposals.filter((proposal) => proposal.status === 'pending')
-  const confirmedCount = project.requirements.filter((r) => r.status === 'confirmed' && ['source_confirmed', 'client_verified'].includes(r.evidence_state)).length
+  const confirmed = project.requirements.filter((item) => item.status === 'confirmed').length
+  const unclear = project.requirements.filter((item) => item.status === 'unclear').length
+  const missing = project.requirements.filter((item) => item.status === 'missing').length
+  const openQuestions = project.questions.filter((item) => !['verified', 'not_applicable'].includes(item.status))
+  const activeScenarios = project.scenarios.filter((item) => item.status === 'active')
+  const maxStatus = Math.max(confirmed, unclear, missing, 1)
+  const riskBuckets = [1, 2, 3, 4, 5].map((level) => ({ level, count: activeScenarios.filter((item) => item.severity === level).length }))
+  const maxRisk = Math.max(...riskBuckets.map((item) => item.count), 1)
+  const topDecisions = [...openQuestions].sort((a, b) => Number(b.blocker) - Number(a.blocker) || b.severity - a.severity).slice(0, 4)
   return <div className="page-content">
-    <SectionHeading eyebrow="PROJECT WORKSPACE" title="Scope before delivery" description="Turn the first client request into a shared, evidence backed understanding before anyone estimates or builds." action={<Button variant="secondary" icon={RefreshCw} onClick={() => onAnalyse(draft)} disabled={busy || !draft.trim()}>Run analysis</Button>} />
-    <div className="workspace-overview">
-      <div className="workspace-main">
-        <Card className="request-card" padding="lg">
-          <div className="card-heading"><div><div className="eyebrow">CLIENT REQUEST</div><h2>Original brief</h2><p>The source remains unchanged. Every finding points back to this text.</p></div><span className="source-tag"><LockKeyhole size={12} /> Source record</span></div>
-          <textarea className="request-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder="Paste the request exactly as the client sent it." />
-          <div className="request-footer"><span>{draft.trim().length.toLocaleString()} characters</span><div><Button variant="ghost" onClick={() => setDraft(project.request_text)}>Reset text</Button><Button icon={WandSparkles} onClick={() => onAnalyse(draft)} disabled={busy || draft.trim().length < 20}>{busy ? 'Analysing' : project.analysed ? 'Reanalyse request' : 'Analyse request'}</Button></div></div>
-          {project.analysis_note && <div className="analysis-note"><Info size={15} />{project.analysis_note}</div>}
-        </Card>
-        <div className="metric-grid four">
-          <Metric label="Requirements" value={project.requirements.length} note={`${confirmedCount} evidence supported`} icon={ListChecks} tone="teal" />
-          <Metric label="Open decisions" value={unanswered.length} note={`${project.questions.filter((q) => q.blocker && q.status !== 'verified').length} critical blockers`} icon={FileQuestion} tone="amber" />
-          <Metric label="Failure scenarios" value={project.scenarios.length} note={`${project.scenarios.filter((s) => s.status === 'active').length} active risks`} icon={ShieldAlert} tone="violet" />
-          <Metric label="Verified answers" value={project.questions.filter((q) => q.status === 'verified').length} note="Human reviewed decisions" icon={BadgeCheck} tone="green" />
-        </div>
-        <div className="two-column">
-          <Card>
-            <div className="card-heading"><div><div className="eyebrow">PROJECT FLOW</div><h2>Five stages, one source of truth</h2></div><span className="micro-label">{project.analysed ? 'In progress' : 'Not started'}</span></div>
-            <div className="stage-list">{[
-              { name: 'Analyse', detail: 'Extract requirements and map evidence.', page: 'requirements' as Page, icon: FileCheck2, count: `${project.requirements.length} findings` },
-              { name: 'Simulate', detail: 'Compare plausible interpretations and failure paths.', page: 'premortem' as Page, icon: GitCompareArrows, count: `${project.scenarios.length} scenarios` },
-              { name: 'Clarify', detail: 'Ask only applicable questions, then verify the response.', page: 'clarification' as Page, icon: FileQuestion, count: `${unanswered.length} open` },
-              { name: 'Validate', detail: 'Check evidence, dependencies and both readiness gates.', page: 'assurance' as Page, icon: ShieldCheck, count: 'Scope checks' },
-              { name: 'Finalise', detail: 'Edit, version and export the reviewed brief.', page: 'assurance' as Page, icon: FileText, count: `${project.versions.length} versions` },
-            ].map((stage, index) => <button className="stage-row" key={stage.name} onClick={() => onNavigate(stage.page)}><span className="stage-number">0{index + 1}</span><span className="stage-icon"><stage.icon size={17} /></span><span className="stage-copy"><strong>{stage.name}</strong><span>{stage.detail}</span></span><span className="stage-count">{stage.count}</span><ChevronRight size={16} /></button>)}</div>
-          </Card>
-          <Card>
-            <div className="card-heading"><div><div className="eyebrow">READINESS</div><h2>Commitment gates</h2></div><span className="micro-label">Live assessment</span></div>
-            {readinessData ? <div className="gate-stack"><GateCard title="Estimate readiness" gate={readinessData.gates.estimate} icon={Target} /><GateCard title="Development readiness" gate={readinessData.gates.development} icon={Boxes} /></div> : <div className="inline-loading">Loading readiness…</div>}
-            <div className="gate-footnote"><ShieldCheck size={14} /> A clear estimate does not automatically mean development can start.</div>
-          </Card>
-        </div>
+    <SectionHeading eyebrow="OVERVIEW" title={project.name || 'Project overview'} description="A live view of what is understood, what still needs a decision, and what could affect delivery." action={<Button icon={FileCheck2} onClick={() => onNavigate('analyse')}>Open analysis</Button>} />
+    {!project.analysed ? <Card className="overview-empty" padding="lg"><div className="empty-icon"><FileCheck2 size={22} /></div><h2>Your project is ready to analyse</h2><p>Start with the original client request. Your findings, decisions and delivery checks will appear here.</p><Button onClick={() => onNavigate('analyse')} icon={ArrowRight}>Go to Analyse</Button></Card> : <>
+      <div className="metric-grid four overview-metrics">
+        <Metric label="Requirements" value={project.requirements.length} note={`${confirmed} confirmed`} icon={ListChecks} tone="teal" />
+        <Metric label="Open decisions" value={openQuestions.length} note={`${openQuestions.filter((item) => item.blocker).length} need attention first`} icon={FileQuestion} tone="amber" />
+        <Metric label="Active risks" value={activeScenarios.length} note={`${project.scenarios.length} scenarios assessed`} icon={ShieldAlert} tone="violet" />
+        <Metric label="Verified answers" value={project.questions.filter((item) => item.status === 'verified').length} note="Reviewed decisions" icon={BadgeCheck} tone="green" />
       </div>
-      <aside className="workspace-side">
-        <Card className="next-step-card" padding="lg">
-          <div className="eyebrow">NEXT BEST ACTION</div>
-          <div className="next-step-icon"><Target size={19} /></div>
-          <h2>{!project.analysed ? 'Analyse the client request' : pendingRevisions.length ? 'Review the proposed scope changes' : unanswered.length ? 'Resolve the highest impact decision' : 'Review the scope gates'}</h2>
-          <p>{!project.analysed ? 'Start with evidence extraction. The system will not invent missing requirements.' : pendingRevisions.length ? 'The client response has been verified. Approve or dismiss the linked brief revision before it changes confirmed scope.' : unanswered.length ? 'Blockers appear before scored questions. Each verified response updates the dependent scope.' : 'Your open questions are resolved. Check both gates before preparing a commitment.'}</p>
-          <Button block icon={ArrowRight} onClick={() => onNavigate(!project.analysed ? 'requirements' : pendingRevisions.length ? 'assurance' : unanswered.length ? 'clarification' : 'assurance')}>{!project.analysed ? 'Review requirements' : pendingRevisions.length ? 'Review brief revision' : unanswered.length ? 'Open clarification' : 'Review readiness'}</Button>
+      <div className="overview-visual-grid">
+        <Card padding="lg">
+          <div className="card-heading"><div><div className="eyebrow">REQUIREMENT BREAKDOWN</div><h2>What the request contains</h2><p>Every item is linked to the original request or a reviewed client response.</p></div><button className="text-button" onClick={() => onNavigate('analyse')}>View all <ArrowRight size={13} /></button></div>
+          <div className="overview-bars">
+            {[{label:'Confirmed',value:confirmed,cls:'confirmed'},{label:'Unclear',value:unclear,cls:'unclear'},{label:'Missing',value:missing,cls:'missing'}].map((item) => <div className="overview-bar-row" key={item.label}><div className="overview-bar-label"><span>{item.label}</span><strong>{item.value}</strong></div><div className="overview-bar-track"><span className={item.cls} style={{width:`${(item.value / maxStatus) * 100}%`}} /></div></div>)}
+          </div>
         </Card>
-        <Card>
-          <div className="card-heading"><div><div className="eyebrow">RECENT ACTIVITY</div><h2>Project history</h2></div><button className="text-button" onClick={() => onNavigate('clarification')}>View all</button></div>
-          <ActivityList items={project.activities} />
+        <Card padding="lg">
+          <div className="card-heading"><div><div className="eyebrow">RISK PROFILE</div><h2>Active scenario severity</h2><p>Unresolved impact across the current project.</p></div><span className="micro-label">1–5 scale</span></div>
+          <div className="risk-bars">{riskBuckets.map((item) => <div className="risk-bar-column" key={item.level}><strong>{item.count}</strong><span className="risk-bar-track"><i style={{height:`${Math.max(5,(item.count/maxRisk)*100)}%`}} /></span><small>{item.level}</small></div>)}</div>
+          <div className="chart-footnote">Higher severity means a greater effect on delivery, cost, feasibility or commitments.</div>
         </Card>
-        <div className="trust-note"><ShieldCheck size={16} /><div><strong>Evidence stays separate from hypotheses</strong><p>Only source supported or client verified decisions can enter confirmed scope. Simulations never change project facts.</p></div></div>
-      </aside>
-    </div>
+      </div>
+      <div className="overview-bottom-grid">
+        <Card padding="lg">
+          <div className="card-heading"><div><div className="eyebrow">NEXT DECISIONS</div><h2>What needs an answer</h2></div><button className="text-button" onClick={() => onNavigate('clarification')}>Open queue <ArrowRight size={13} /></button></div>
+          {topDecisions.length ? <div className="overview-decision-list">{topDecisions.map((item, index) => <button key={item.id} className="overview-decision-row" onClick={() => onNavigate('clarification')}><span className="overview-decision-index">{String(index+1).padStart(2,'0')}</span><span className="overview-decision-copy"><strong>{item.text}</strong><small>{item.blocker ? 'Needs a decision before progress' : `Severity ${item.severity}/5 · ${item.category}`}</small></span><ChevronRight size={16}/></button>)}</div> : <div className="overview-clear-state"><CheckCircle2 size={18}/><span>All current clarification questions are resolved.</span></div>}
+        </Card>
+        <Card padding="lg">
+          <div className="card-heading"><div><div className="eyebrow">DELIVERY READINESS</div><h2>Before you commit</h2></div><button className="text-button" onClick={() => onNavigate('assurance')}>Review <ArrowRight size={13} /></button></div>
+          {readinessData ? <div className="gate-stack"><GateCard title="Estimate readiness" gate={readinessData.gates.estimate} icon={Target}/><GateCard title="Development readiness" gate={readinessData.gates.development} icon={Boxes}/></div> : <div className="inline-loading">Readiness will appear here.</div>}
+        </Card>
+      </div>
+      <Card className="overview-activity-card" padding="lg"><div className="card-heading"><div><div className="eyebrow">RECENT ACTIVITY</div><h2>Project history</h2></div></div><ActivityList items={project.activities}/></Card>
+    </>}
   </div>
 }
+
+function AnalysePage({ project, onAnalyse, onSaveDraft, onUpdateRequirement, onNavigate, busy, savingDraft }: {
+  project: ProjectState
+  onAnalyse: (requestText: string) => void
+  onSaveDraft: (requestText: string) => Promise<void>
+  onUpdateRequirement: (id: string, data: Record<string, unknown>) => Promise<void>
+  onNavigate: (page: Page) => void
+  busy: boolean
+  savingDraft: boolean
+}) {
+  const [draft, setDraft] = useState(project.request_text || STARTER_REQUEST)
+  const resultsRef = useRef<HTMLElement | null>(null)
+  const attemptedDraftRef = useRef<string | null>(null)
+  useEffect(() => { setDraft(project.request_text || STARTER_REQUEST); attemptedDraftRef.current = null }, [project.id, project.request_text])
+  useEffect(() => {
+    if (busy || savingDraft || !draft.trim() || draft === project.request_text || attemptedDraftRef.current === draft) return
+    const timer = window.setTimeout(() => { attemptedDraftRef.current = draft; void onSaveDraft(draft) }, 850)
+    return () => window.clearTimeout(timer)
+  }, [draft, project.id, project.request_text, onSaveDraft, busy, savingDraft])
+  useEffect(() => {
+    if (project.analysed && resultsRef.current) {
+      const timer = window.setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 220)
+      return () => window.clearTimeout(timer)
+    }
+  }, [project.analysed, project.updated_at, project.revision])
+  const counts = {
+    confirmed: project.requirements.filter((item) => item.status === 'confirmed').length,
+    unclear: project.requirements.filter((item) => item.status === 'unclear').length,
+    missing: project.requirements.filter((item) => item.status === 'missing').length,
+  }
+  const priorityQuestions = [...project.questions].filter((item) => !['verified','not_applicable'].includes(item.status)).sort((a,b) => Number(b.blocker)-Number(a.blocker) || b.severity-a.severity).slice(0,3)
+  return <div className="page-content analyse-page">
+    <SectionHeading eyebrow="ANALYSE" title="Paste the client request" description="Paste the message as it arrived. Your analysis will stay connected to the exact wording." />
+    <Card className="analyse-input-card" padding="lg">
+      <div className="card-heading"><div><div className="eyebrow">CLIENT REQUEST</div><h2>What did they ask for?</h2><p>Keep the original language wherever possible. You can edit the starter text or replace it completely.</p></div><span className="source-tag"><LockKeyhole size={12}/> Private workspace</span></div>
+      <textarea className="request-input analyse-textarea" value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={(event) => { const next = event.relatedTarget as HTMLElement | null; if (!next?.closest('.request-footer') && draft.trim() && draft !== project.request_text) { attemptedDraftRef.current = draft; void onSaveDraft(draft) } }} disabled={savingDraft} placeholder="Paste the client request here..." aria-label="Original client request" />
+      <div className="request-footer"><span>{draft.trim().length.toLocaleString()} characters <span className="draft-save-state">{savingDraft ? '· Saving' : draft === project.request_text ? '· Saved' : '· Unsaved changes'}</span></span><div><Button variant="ghost" onClick={() => setDraft(STARTER_REQUEST)} disabled={savingDraft}>Use starter text</Button><Button icon={WandSparkles} onClick={() => onAnalyse(draft)} disabled={busy || savingDraft || draft.trim().length < 20}>{busy ? 'Analysing request' : project.analysed ? 'Analyse updated request' : 'Analyse request'}</Button></div></div>
+      <div className="analyse-note"><Info size={14}/><span>A starter request is prefilled to make it easier to begin. Replace it with the client's actual message or edit it to match. Your original text is saved with this project.</span></div>
+    </Card>
+    {!project.analysed && <div className="analyse-before-state"><div className="analyse-before-icon"><Activity size={20}/></div><div><strong>Your findings will appear here</strong><span>Requirements, unclear decisions, missing details, possible risks and the questions worth asking.</span></div></div>}
+    {project.analysed && <section id="analysis-results" className="analysis-results" ref={resultsRef}>
+      <div className="analysis-results-heading"><div><div className="eyebrow">ANALYSIS RESULTS</div><h2>Here is what your request tells us</h2><p>{project.requirements.length} findings, {project.questions.length} decisions and {project.scenarios.length} possible delivery risks identified.</p></div><Button variant="secondary" icon={BriefcaseBusiness} onClick={() => onNavigate('overview')}>Open overview</Button></div>
+      <div className="analysis-status-cards">
+        <div className="analysis-status-card status-card-confirmed"><span>Confirmed</span><strong>{counts.confirmed}</strong><small>Clearly stated in the request</small></div>
+        <div className="analysis-status-card status-card-unclear"><span>Unclear</span><strong>{counts.unclear}</strong><small>Needs a specific decision</small></div>
+        <div className="analysis-status-card status-card-missing"><span>Missing</span><strong>{counts.missing}</strong><small>Not included in the request</small></div>
+        <div className="analysis-status-card status-card-risk"><span>Possible risks</span><strong>{project.scenarios.filter((item) => item.status === 'active').length}</strong><small>Potential impact if assumptions differ</small></div>
+      </div>
+      <div className="analysis-insight-grid">
+        <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">PRIORITY DECISIONS</div><h2>Ask these first</h2></div><button className="text-button" onClick={() => onNavigate('clarification')}>All questions <ArrowRight size={13}/></button></div>{priorityQuestions.length ? <div className="analysis-priority-list">{priorityQuestions.map((question,index)=><button className="analysis-priority-row" key={question.id} onClick={()=>onNavigate('clarification')}><span>{String(index+1).padStart(2,'0')}</span><div><strong>{question.text}</strong><small>{question.blocker ? 'Mandatory decision' : `Severity ${question.severity}/5 · Answer effort ${question.effort}/5`}</small></div><ChevronRight size={15}/></button>)}</div> : <p className="muted">No open decisions remain.</p>}</Card>
+        <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">RISK PREVIEW</div><h2>What could go wrong</h2></div><button className="text-button" onClick={() => onNavigate('premortem')}>Explore <ArrowRight size={13}/></button></div>{project.scenarios.slice(0,3).map((scenario,index)=><button className="analysis-risk-row" key={scenario.id} onClick={()=>onNavigate('whatif')}><span className={`risk-level risk-level-${scenario.severity}`}>{scenario.severity}</span><span><strong>{scenario.title}</strong><small>{scenario.consequence}</small></span></button>)}{!project.scenarios.length && <p className="muted">No material risk paths were identified.</p>}</Card>
+      </div>
+      <RequirementsPage project={project} onUpdate={onUpdateRequirement} busy={busy} embedded />
+    </section>}
+  </div>
+}
+
 
 function HighlightedRequest({ project, selectedId, onSelect }: { project: ProjectState; selectedId: string | null; onSelect: (id: string) => void }) {
   const segments = useMemo(() => {
@@ -197,7 +254,7 @@ function RequirementCard({ requirement, selected, onClick }: { requirement: Requ
   return <button className={cn('requirement-row', selected && 'selected')} onClick={onClick}><span className={cn('requirement-marker', `marker-${requirement.status}`)}>{requirement.status === 'confirmed' ? <Check size={13} /> : requirement.status === 'unclear' ? <CircleHelp size={13} /> : <AlertCircle size={13} />}</span><span className="requirement-main"><strong>{requirement.title}</strong><span>{requirement.description}</span><small>{requirement.category} <span>·</span> {requirement.impact_area}</small></span>{requirement.tags.includes('conflict') && <span className="conflict-label">Conflict</span>}<StatusPill status={requirement.status} compact /><ChevronRight size={15} /></button>
 }
 
-function RequirementsPage({ project, onUpdate, busy }: { project: ProjectState; onUpdate: (id: string, data: Record<string, unknown>) => Promise<void>; busy: boolean }) {
+function RequirementsPage({ project, onUpdate, busy, embedded = false }: { project: ProjectState; onUpdate: (id: string, data: Record<string, unknown>) => Promise<void>; busy: boolean; embedded?: boolean }) {
   const [filter, setFilter] = useState('all')
   const [search, setSearch] = useState('')
   const [selectedId, setSelectedId] = useState<string | null>(project.requirements[0]?.id || null)
@@ -207,9 +264,9 @@ function RequirementsPage({ project, onUpdate, busy }: { project: ProjectState; 
   const selected = project.requirements.find((r) => r.id === selectedId) || null
   useEffect(() => { setEditTitle(selected?.title || ''); setEditDescription(selected?.description || '') }, [selected?.id])
   const visible = project.requirements.filter((r) => (filter === 'all' || (filter === 'conflicts' ? r.tags.includes('conflict') : r.status === filter)) && `${r.title} ${r.description} ${r.category}`.toLowerCase().includes(search.toLowerCase()))
-  if (!project.analysed) return <div className="page-content"><SectionHeading title="Requirement intelligence" description="Inspect each requirement against the exact client wording." /><EmptyState icon={FileCheck2} title="No analysis yet" detail="Analyse the source request in the project workspace to create evidence linked findings." /></div>
-  return <div className="page-content">
-    <SectionHeading eyebrow="ANALYSE" title="Requirement intelligence" description="Separate what the client stated from what still needs a decision. Every source finding links to its original wording." />
+  if (!project.analysed) return embedded ? null : <div className="page-content"><SectionHeading title="Analysis results" description="Inspect each finding against the original request." /><EmptyState icon={FileCheck2} title="No analysis yet" detail="Analyse the request to create source linked findings." /></div>
+  return <div className={cn('page-content', embedded && 'page-content-embedded')}>
+    {!embedded && <SectionHeading eyebrow="ANALYSIS" title="Requirement details" description="Separate what the client stated from what still needs a decision. Every source finding links to its original wording." />}
     <div className="requirement-layout">
       <Card className="source-card" padding="lg">
         <div className="card-heading"><div><div className="eyebrow">ORIGINAL CLIENT REQUEST</div><h2>Source evidence</h2><p>Choose a highlighted phrase to inspect its linked requirement.</p></div><span className="source-tag"><LockKeyhole size={12} /> Read only</span></div>
@@ -218,7 +275,7 @@ function RequirementsPage({ project, onUpdate, busy }: { project: ProjectState; 
       </Card>
       <div className="requirement-register">
         <Card padding="md">
-          <div className="register-header"><div><div className="eyebrow">EVIDENCE REGISTER</div><h2>{project.requirements.length} requirements found</h2></div><span className="micro-label">{project.analysis_engine === 'langgraph_groq' ? 'LangGraph · GPT OSS 120B' : project.analysis_engine === 'gemini' ? 'Gemini analysis' : 'Rule based analysis'}</span></div>
+          <div className="register-header"><div><div className="eyebrow">FINDINGS</div><h2>{project.requirements.length} requirements found</h2></div><span className="micro-label">Source-linked results</span></div>
           <div className="filter-row"><div className="search-field"><Search size={15} /><input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search requirements" /></div><div className="segmented-filters">{['all', 'confirmed', 'unclear', 'missing', 'conflicts'].map((item) => <button key={item} className={filter === item ? 'active' : ''} onClick={() => setFilter(item)}>{item === 'all' ? 'All' : item[0].toUpperCase() + item.slice(1)} <span>{item === 'all' ? project.requirements.length : item === 'conflicts' ? project.requirements.filter((r) => r.tags.includes('conflict')).length : project.requirements.filter((r) => r.status === item).length}</span></button>)}</div></div>
           <div className="requirement-list">{visible.map((requirement) => <RequirementCard key={requirement.id} requirement={requirement} selected={selectedId === requirement.id} onClick={() => setSelectedId(requirement.id)} />)}{visible.length === 0 && <div className="empty-inline">No requirements match this filter.</div>}</div>
         </Card>
@@ -240,44 +297,54 @@ function ScenarioCard({ scenario, index, onSelect, active }: { scenario: Scenari
   return <button className={cn('scenario-card', active && 'selected')} onClick={onSelect}><div className="scenario-top"><span className="scenario-index">0{index + 1}</span><StatusPill status={scenario.status} compact /><span className={cn('severity-tag', `severity-${scenario.severity}`)}>Severity {scenario.severity}/5</span></div><h3>{scenario.title}</h3><p>{scenario.consequence}</p><div className="scenario-footer"><span>{scenario.question_ids.length ? 'Linked clarification' : 'Evidence review'}</span><ChevronRight size={15} /></div></button>
 }
 
-function PremortemPage({ project, onPreview, onReviewScenario }: { project: ProjectState; onPreview: (questionId: string, answer: string) => Promise<any>; onReviewScenario: (scenarioId: string, status: 'active' | 'false_positive') => Promise<void> }) {
+function PremortemPage({ project, onReviewScenario }: { project: ProjectState; onReviewScenario: (scenarioId: string, status: 'active' | 'false_positive') => Promise<void> }) {
+  const [selectedScenarioId, setSelectedScenarioId] = useState(project.scenarios[0]?.id || null)
+  const activeScenario = project.scenarios.find((item) => item.id === selectedScenarioId) || project.scenarios[0]
+  useEffect(() => { if (!project.scenarios.some((item) => item.id === selectedScenarioId)) setSelectedScenarioId(project.scenarios[0]?.id || null) }, [project.scenarios, selectedScenarioId])
+  if (!project.analysed) return <div className="page-content"><SectionHeading title="Pre-mortem lab" description="Review possible failure paths before committing to the scope." /><EmptyState icon={ShieldAlert} title="Analyse a request first" detail="Potential failure paths will be based on the current project's findings." /></div>
+  const activeCount = project.scenarios.filter((item) => item.status === 'active').length
+  const resolvedCount = project.scenarios.filter((item) => item.status === 'resolved').length
+  const falsePositiveCount = project.scenarios.filter((item) => item.status === 'false_positive').length
+  const linkedQuestion = project.questions.find((item) => activeScenario?.question_ids.includes(item.id))
+  return <div className="page-content">
+    <SectionHeading eyebrow="PRE-MORTEM" title="Find the failure before it happens" description="Explore how a different reading of the same request could change delivery, cost or expectations." action={<span className="flagship-label"><ShieldCheck size={13}/> Reviewable scenarios</span>} />
+    <div className="premortem-banner"><div className="banner-copy"><span className="banner-kicker">DELIVERY RISK REVIEW</span><h2>Look at the ways this project could miss expectations.</h2><p>Each scenario is a hypothesis tied to a requirement or unresolved decision. It never changes the confirmed scope by itself.</p></div><div className="banner-stat"><strong>{activeCount.toString().padStart(2,'0')}</strong><span>Active risks</span><div className="banner-stat-line"/></div><div className="banner-stat"><strong>{resolvedCount.toString().padStart(2,'0')}</strong><span>Resolved</span><div className="banner-stat-line"/></div></div>
+    <div className="simulation-results-grid"><div><span>Active scenarios</span><strong>{activeCount}</strong><small>Need clarification or planning</small></div><div><span>Resolved scenarios</span><strong>{resolvedCount}</strong><small>Rechecked after review</small></div><div><span>Excluded scenarios</span><strong>{falsePositiveCount}</strong><small>Reviewed as not relevant</small></div><div><span>Evidence coverage</span><strong>{project.scenarios.filter((item)=>item.evidence_quote).length}/{project.scenarios.length}</strong><small>Linked to source wording</small></div></div>
+    <div className="scenario-section-heading"><div><h2>Potential failure paths</h2><p>Select a risk to inspect its cause, consequence and related decision.</p></div><span className="micro-label">{project.scenarios.length} scenarios</span></div>
+    {project.scenarios.length ? <div className="scenario-grid">{project.scenarios.map((scenario,index)=><ScenarioCard key={scenario.id} scenario={scenario} index={index} active={activeScenario?.id===scenario.id} onSelect={()=>setSelectedScenarioId(scenario.id)}/>)}</div> : <EmptyState icon={ShieldAlert} title="No failure paths identified" detail="The current request did not produce a material counterfactual scenario."/>}
+    {activeScenario && <div className="scenario-detail-grid pre-mortem-detail">
+      <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">HOW IT COULD HAPPEN</div><h2>{activeScenario.title}</h2></div><span className={`severity-tag severity-${activeScenario.severity}`}>Severity {activeScenario.severity}/5</span></div><div className="failure-chain"><div className="chain-node"><span>01</span><strong>What was said</strong><p>{activeScenario.evidence_quote ? `“${activeScenario.evidence_quote}”` : 'A required detail is absent or open to interpretation.'}</p></div><div className="chain-arrow"><ArrowDownRight size={16}/></div><div className="chain-node"><span>02</span><strong>Possible assumption</strong><p>{activeScenario.failure_chain}</p></div><div className="chain-arrow"><ArrowDownRight size={16}/></div><div className="chain-node consequence"><span>03</span><strong>Potential impact</strong><p>{activeScenario.consequence}</p></div></div><div className="residual-risk"><AlertTriangle size={15}/><div><strong>What remains at risk</strong><p>{activeScenario.residual_risk || 'Review remaining decisions before confirming the delivery plan.'}</p></div></div></Card>
+      <Card padding="lg"><div className="eyebrow">TWO POSSIBLE READINGS</div><h2 className="comparison-title">The same words, different outcomes</h2><div className="comparison-columns"><div className="interpretation interpretation-a"><span>OPTION A</span><h3>{activeScenario.alternative_a.split('.')[0] || 'Interpretation A'}</h3><p>{activeScenario.alternative_a}</p></div><div className="interpretation interpretation-b"><span>OPTION B</span><h3>{activeScenario.alternative_b.split('.')[0] || 'Interpretation B'}</h3><p>{activeScenario.alternative_b}</p></div></div><div className="scenario-question"><span className="question-dot"/><div><strong>Decision to clarify</strong><p>{linkedQuestion?.text || 'Review the related decision in the clarification queue.'}</p></div><button className="text-button" onClick={()=>window.dispatchEvent(new CustomEvent('briefready:navigate',{detail:'clarification'}))}>Open question <ArrowRight size={13}/></button></div><div className="scenario-review-actions">{activeScenario.status === 'false_positive' ? <><span className="muted small-text">Excluded from active risk review.</span><Button variant="secondary" size="sm" onClick={()=>onReviewScenario(activeScenario.id,'active')}>Restore scenario</Button></> : <><span className="muted small-text">Keep the audit trail while excluding an irrelevant scenario.</span><Button variant="secondary" size="sm" onClick={()=>onReviewScenario(activeScenario.id,'false_positive')}>Mark not relevant</Button></>}</div></Card>
+    </div>}
+    <div className="bottom-trust"><ShieldCheck size={15}/> A possible outcome is not a project fact. Only reviewed client decisions can change confirmed scope.</div>
+  </div>
+}
+
+function WhatIfPage({ project, onPreview }: { project: ProjectState; onPreview: (questionId: string, answer: string) => Promise<any> }) {
   const [selectedScenarioId, setSelectedScenarioId] = useState(project.scenarios[0]?.id || null)
   const [selectedQuestionId, setSelectedQuestionId] = useState(project.questions[0]?.id || '')
+  const [selectedPath, setSelectedPath] = useState<'a'|'b'>('a')
   const [answer, setAnswer] = useState('')
   const [preview, setPreview] = useState<any>(null)
   const [loadingPreview, setLoadingPreview] = useState(false)
-  const [selectedPath, setSelectedPath] = useState<'a' | 'b'>('a')
-  const activeScenario = project.scenarios.find((s) => s.id === selectedScenarioId) || project.scenarios[0]
-  const linkedQuestion = project.questions.find((q) => activeScenario?.question_ids.includes(q.id))
-  useEffect(() => { if (!project.scenarios.some((s) => s.id === selectedScenarioId)) setSelectedScenarioId(project.scenarios[0]?.id || null) }, [project.scenarios, selectedScenarioId])
-  const runPreview = async () => {
-    if (!selectedQuestionId || !answer.trim()) return
-    setLoadingPreview(true)
-    try { setPreview(await onPreview(selectedQuestionId, answer.trim())) } finally { setLoadingPreview(false) }
-  }
-  if (!project.analysed) return <div className="page-content"><SectionHeading title="AI project pre mortem lab" description="Stress test alternative interpretations before building." /><EmptyState icon={ShieldAlert} title="Analysis required" detail="Run requirement analysis to seed source linked failure scenarios." /></div>
-  return <div className="page-content">
-    <SectionHeading eyebrow="SIMULATE" title="AI project pre mortem lab" description="One ambiguous request can produce two different products. Explore the failure path before it becomes rework." action={<span className="flagship-label"><Sparkles size={13} /> Flagship capability</span>} />
-    <div className="premortem-banner"><div className="banner-copy"><span className="banner-kicker">COUNTERFACTUAL TESTING</span><h2>Test the interpretation, not the client.</h2><p>Compare plausible scope paths. Every scenario stays hypothetical until a client response is reviewed and verified.</p></div><div className="banner-stat"><strong>{project.scenarios.length.toString().padStart(2, '0')}</strong><span>Scenarios generated</span><div className="banner-stat-line" /></div><div className="banner-stat"><strong>{project.scenarios.filter((s) => s.status === 'active').length.toString().padStart(2, '0')}</strong><span>Unresolved paths</span><div className="banner-stat-line" /></div></div>
-    <div className="simulation-results-grid">
-      <div><span>Active hypotheses</span><strong>{project.scenarios.filter((s) => s.status === 'active').length}</strong><small>Still need a decision</small></div>
-      <div><span>Resolved after review</span><strong>{project.scenarios.filter((s) => s.status === 'resolved').length}</strong><small>Verified answers applied</small></div>
-      <div><span>False positives</span><strong>{project.scenarios.filter((s) => s.status === 'false_positive').length}</strong><small>Excluded after human review</small></div>
-      <div><span>Evidence coverage</span><strong>{project.scenarios.filter((s) => s.evidence_quote).length}/{project.scenarios.length}</strong><small>Scenarios linked to source phrases</small></div>
-    </div>
-    <div className="scenario-section-heading"><div><h2>Failure scenario library</h2><p>Source linked hypotheses generated from open requirements.</p></div><span className="micro-label">{project.scenarios.filter((s) => s.status === 'resolved').length} resolved</span></div>
-    {project.scenarios.length ? <div className="scenario-grid">{project.scenarios.map((scenario, index) => <ScenarioCard key={scenario.id} scenario={scenario} index={index} active={activeScenario?.id === scenario.id} onSelect={() => { setSelectedScenarioId(scenario.id); setSelectedPath('a'); setPreview(null) }} />)}</div> : <EmptyState icon={ShieldAlert} title="No failure scenarios" detail="No counterfactual paths were generated for this request." />}
-    {activeScenario && <><Card className="visual-simulation-card" padding="lg"><div className="visual-simulation-heading"><div><div className="eyebrow">WHAT IF · INTERACTIVE MODEL</div><h2>Explore the scope split in 3D</h2><p>Switch between plausible outcomes. The paths are hypothetical and do not modify confirmed scope.</p></div><div className="visual-path-switch"><button className={selectedPath === 'a' ? 'active' : ''} onClick={() => { setSelectedPath('a'); setPreview(null) }}>Path A · Catalogue</button><button className={selectedPath === 'b' ? 'active' : ''} onClick={() => { setSelectedPath('b'); setPreview(null) }}>Path B · Transactional</button></div></div><ScopeSimulationVisual scenario={activeScenario} selectedPath={selectedPath} previewActive={Boolean(preview)} /><div className="visual-path-detail"><span>{selectedPath === 'a' ? 'SELECTED INTERPRETATION A' : 'SELECTED INTERPRETATION B'}</span><strong>{selectedPath === 'a' ? activeScenario.alternative_a : activeScenario.alternative_b}</strong><p>{preview ? 'A what if preview is active below. This is a hypothetical impact only.' : 'Select a path to inspect how deliverables and dependencies can diverge.'}</p></div></Card><div className="scenario-detail-grid">
-      <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">HYPOTHETICAL FAILURE PATH</div><h2>{activeScenario.title}</h2></div><span className="severity-tag severity-5">Risk {activeScenario.severity}/5</span></div><div className="failure-chain"><div className="chain-node"><span>01</span><strong>Ambiguous source</strong><p>{activeScenario.evidence_quote ? `“${activeScenario.evidence_quote}”` : 'A missing or unclear decision'}</p></div><div className="chain-arrow"><ArrowDownRight size={16} /></div><div className="chain-node"><span>02</span><strong>Different interpretation</strong><p>{activeScenario.failure_chain}</p></div><div className="chain-arrow"><ArrowDownRight size={16} /></div><div className="chain-node consequence"><span>03</span><strong>Potential consequence</strong><p>{activeScenario.consequence}</p></div></div><div className="residual-risk"><AlertTriangle size={15} /><div><strong>Residual risk</strong><p>{activeScenario.residual_risk || 'Review any remaining implementation decisions after the primary clarification.'}</p></div></div></Card>
-      <Card padding="lg"><div className="eyebrow">COUNTERFACTUAL SCOPE COMPARISON</div><h2 className="comparison-title">Two plausible outcomes</h2><div className="comparison-columns"><div className="interpretation interpretation-a"><span>INTERPRETATION A</span><h3>{activeScenario.alternative_a.split('.')[0] || 'Option A'}</h3><p>{activeScenario.alternative_a}</p></div><div className="interpretation interpretation-b"><span>INTERPRETATION B</span><h3>{activeScenario.alternative_b.split('.')[0] || 'Option B'}</h3><p>{activeScenario.alternative_b}</p></div></div><div className="scenario-question"><span className="question-dot" /><div><strong>Clarification needed</strong><p>{linkedQuestion?.text || 'Review the related decision in the clarification centre.'}</p></div><button className="text-button" onClick={() => window.dispatchEvent(new CustomEvent('briefready:navigate', { detail: 'clarification' }))}>Open question <ArrowRight size={13} /></button></div><div className="scenario-review-actions">{activeScenario.status === 'false_positive' ? <><span className="muted small-text">Excluded from question ranking after human review.</span><Button variant="secondary" size="sm" onClick={() => onReviewScenario(activeScenario.id, 'active')}>Return to active review</Button></> : <><span className="muted small-text">A reviewer can mark an irrelevant hypothesis without deleting its source trace.</span><Button variant="secondary" size="sm" onClick={() => onReviewScenario(activeScenario.id, 'false_positive')}>Mark as false positive</Button></>}</div></Card>
-    </div>
-    <Card className="impact-map-card" padding="lg"><div className="card-heading"><div><div className="eyebrow">IMPACT MAP</div><h2>What this scenario can affect</h2><p>Connected requirements, deliverables and dependent decisions. The map is a read only projection of the current graph.</p></div><span className="micro-label">{activeScenario.requirement_ids.length} linked requirements</span></div><div className="impact-map-grid">{activeScenario.requirement_ids.map((requirementId) => { const requirement = project.requirements.find((r) => r.id === requirementId); if (!requirement) return null; const relatedQuestions = project.questions.filter((q) => q.requirement_id === requirementId); return <div className="impact-map-item" key={requirementId}><div className="impact-map-top"><span className="impact-map-node"><Layers3 size={14} /></span><StatusPill status={requirement.evidence_state} compact /></div><strong>{requirement.title}</strong><p>{requirement.deliverable || requirement.impact_area}</p><div className="impact-map-dependencies">{relatedQuestions.map((q) => <span key={q.id}><GitBranch size={11} />{q.category}: {q.status.replaceAll('_', ' ')}</span>)}</div></div> })}{activeScenario.requirement_ids.length === 0 && <p className="muted small-text">No requirement links were created for this scenario.</p>}</div>{activeScenario.status === 'resolved' && <div className="resolved-note"><CheckCircle2 size={14} /><span>Verified answer: {linkedQuestion?.selected_answer || 'Decision reviewed'}. Residual risk is retained for delivery planning.</span></div>}</Card></>}
-    <Card className="whatif-card" padding="lg"><div className="card-heading"><div><div className="eyebrow">WHAT IF SANDBOX</div><h2>Preview an answer before it becomes a decision</h2><p>Test the downstream effect without altering confirmed scope or the canonical decision graph.</p></div><span className="sandbox-tag">Isolated simulation</span></div><div className="whatif-controls"><div className="form-field"><label>Decision to explore</label><select className="text-input" value={selectedQuestionId} onChange={(e) => { setSelectedQuestionId(e.target.value); setPreview(null) }}>{project.questions.map((q) => <option key={q.id} value={q.id}>{q.category}: {q.text}</option>)}</select></div><div className="form-field"><label>Hypothetical client answer</label><input className="text-input" value={answer} onChange={(e) => { setAnswer(e.target.value); setPreview(null) }} placeholder="Example: browse only, no online purchases" /></div><Button icon={Zap} onClick={runPreview} disabled={!selectedQuestionId || !answer.trim() || loadingPreview}>{loadingPreview ? 'Simulating' : 'Run what if'}</Button></div>
-      {preview && <div className="preview-result"><div className="preview-result-header"><CheckCircle2 size={16} /><strong>Hypothetical impact preview</strong><span>Canonical project state unchanged</span></div><div className="preview-impact-list">{preview.impact.map((item: string, index: number) => <div key={index}><span>{String(index + 1).padStart(2, '0')}</span>{item}</div>)}</div><p className="muted small-text">{preview.notice}</p></div>}
+  const selectedScenario = project.scenarios.find((item)=>item.id===selectedScenarioId) || project.scenarios[0]
+  const activeQuestion = project.questions.find((item)=>item.id===selectedQuestionId) || project.questions[0]
+  useEffect(()=>{if(!project.scenarios.some((item)=>item.id===selectedScenarioId))setSelectedScenarioId(project.scenarios[0]?.id||null)},[project.scenarios,selectedScenarioId])
+  useEffect(()=>{if(!project.questions.some((item)=>item.id===selectedQuestionId))setSelectedQuestionId(project.questions[0]?.id||'')},[project.questions,selectedQuestionId])
+  const runPreview=async()=>{if(!selectedQuestionId||!answer.trim())return;setLoadingPreview(true);try{setPreview(await onPreview(selectedQuestionId,answer.trim()))}finally{setLoadingPreview(false)}}
+  if(!project.analysed)return <div className="page-content"><SectionHeading title="What-if simulation" description="Try alternative decisions and preview how the project could change."/><EmptyState icon={GitCompareArrows} title="Analyse a request first" detail="Simulations will use the findings from your current project."/></div>
+  return <div className="page-content whatif-page">
+    <SectionHeading eyebrow="WHAT-IF SIMULATION" title="Try another possibility" description="Explore different answers and see how deliverables, dependencies and risks could change. Nothing here changes your saved scope." action={<span className="sandbox-tag">Preview only</span>}/>
+    {project.scenarios.length>0 && <div className="whatif-scenario-picks">{project.scenarios.slice(0,6).map((scenario,index)=><button key={scenario.id} className={selectedScenario?.id===scenario.id?'selected':''} onClick={()=>{setSelectedScenarioId(scenario.id);setSelectedPath('a');setPreview(null)}}><span>CASE {String(index+1).padStart(2,'0')}</span><strong>{scenario.title}</strong><small>Impact {scenario.severity}/5</small></button>)}</div>}
+    {selectedScenario ? <Card className="visual-simulation-card whatif-visual-card" padding="lg"><div className="visual-simulation-heading"><div><div className="eyebrow">EXPLORE A SCOPE SPLIT</div><h2>{selectedScenario.title}</h2><p>Choose a possible interpretation to see how the work could differ.</p></div><div className="visual-path-switch"><button className={selectedPath==='a'?'active':''} onClick={()=>{setSelectedPath('a');setPreview(null)}}>Possible path A</button><button className={selectedPath==='b'?'active':''} onClick={()=>{setSelectedPath('b');setPreview(null)}}>Possible path B</button></div></div><ScopeSimulationVisual scenario={selectedScenario} selectedPath={selectedPath} previewActive={Boolean(preview)}/><div className="whatif-outcome-cards"><div className="whatif-outcome-card outcome-a"><span>{selectedPath==='a'?'SELECTED PATH':'ALTERNATIVE PATH'}</span><h3>{selectedScenario.alternative_a.split('.')[0]||'Option A'}</h3><p>{selectedScenario.alternative_a}</p><small>Potentially affects {selectedScenario.requirement_ids.length} requirements</small></div><div className="whatif-outcome-card outcome-b"><span>{selectedPath==='b'?'SELECTED PATH':'ALTERNATIVE PATH'}</span><h3>{selectedScenario.alternative_b.split('.')[0]||'Option B'}</h3><p>{selectedScenario.alternative_b}</p><small>Potential consequence: {selectedScenario.consequence}</small></div></div></Card> : <EmptyState icon={GitCompareArrows} title="No scenarios to compare" detail="There are no alternative scope paths for this analysis."/>}
+    <Card className="whatif-workbench" padding="lg"><div className="card-heading"><div><div className="eyebrow">TRY A DIFFERENT ANSWER</div><h2>What changes if the client says something else?</h2><p>Choose an open decision, enter a possible answer and preview the downstream effect.</p></div><span className="sandbox-tag">Does not save changes</span></div>
+      {project.questions.length ? <div className="whatif-controls"><div className="form-field"><label>Decision to explore</label><select className="text-input" value={selectedQuestionId} onChange={(event)=>{setSelectedQuestionId(event.target.value);setPreview(null)}}>{project.questions.map((question)=><option key={question.id} value={question.id}>{question.category}: {question.text}</option>)}</select></div><div className="form-field"><label>Possible client answer</label><input className="text-input" value={answer} onChange={(event)=>{setAnswer(event.target.value);setPreview(null)}} placeholder="Write a possible answer..."/></div><Button icon={Zap} onClick={runPreview} disabled={!selectedQuestionId||!answer.trim()||loadingPreview}>{loadingPreview?'Preparing preview':'Run simulation'}</Button></div> : <p className="muted">No open decisions were generated for this request.</p>}
+      {preview && <div className="whatif-preview-results"><div className="whatif-preview-head"><CheckCircle2 size={18}/><div><strong>Here is what could change</strong><span>{activeQuestion?.text || preview.question}</span></div><StatusPill status="ai_proposed"/></div><div className="whatif-preview-grid">{(preview.impact||[]).map((item:string,index:number)=><div className="whatif-preview-item" key={`${item}-${index}`} style={{animationDelay:`${index*90}ms`}}><span>{String(index+1).padStart(2,'0')}</span><p>{item}</p></div>)}</div><div className="whatif-preview-foot"><LockKeyhole size={14}/>{preview.notice || 'This is a preview only. Your saved project and confirmed scope remain unchanged.'}</div></div>}
     </Card>
-    <div className="bottom-trust"><ShieldCheck size={15} /> Hypotheses are not facts. A verified answer triggers scenario re evaluation, but never silently changes confirmed scope.</div>
+    <div className="bottom-trust"><ShieldCheck size={15}/> Simulated answers are temporary. Your saved requirements, decisions and brief remain unchanged.</div>
   </div>
 }
+
 
 function QuestionResponseEditor({ question, responses, onRecord, onVerify, onReject, onNotApplicable, onRestore, busy }: {
   question: QueueQuestion; responses: ResponseRecord[]; onRecord: (text: string, answer: string) => Promise<void>;
@@ -304,99 +371,39 @@ function QuestionResponseEditor({ question, responses, onRecord, onVerify, onRej
   </div>
 }
 
+
+
 function DecisionGraph({ project }: { project: ProjectState }) {
-  const nodes: Node[] = []
-  const edges: Edge[] = []
-  const visibleRequirements = project.requirements.slice(0, 10)
-  const visibleQuestions = project.questions.slice(0, 12)
-  const visibleScenarios = project.scenarios.slice(0, 8)
-  visibleRequirements.forEach((req, index) => nodes.push({ id: `req-${req.id}`, position: { x: 0, y: index * 116 }, data: { label: <div className="graph-node-content"><small>REQUIREMENT</small><strong>{req.title}</strong><StatusPill status={req.status} compact /></div> }, style: { width: 205, borderRadius: 9, padding: 12, border: '1px solid #dfe5eb', background: '#fff', boxShadow: '0 2px 6px rgba(17,34,54,.03)' } }))
-  visibleQuestions.forEach((q, index) => {
-    nodes.push({ id: `q-${q.id}`, position: { x: 330, y: index * 116 }, data: { label: <div className="graph-node-content"><small>DECISION</small><strong>{q.text}</strong><StatusPill status={q.status} compact /></div> }, style: { width: 230, borderRadius: 9, padding: 12, border: `1px solid ${q.blocker ? '#e9c9a5' : '#dfe5eb'}`, background: q.status === 'verified' ? '#f1f8f5' : '#fff', boxShadow: '0 2px 6px rgba(17,34,54,.03)' } })
-    if (q.requirement_id) edges.push({ id: `rq-${q.id}`, source: `req-${q.requirement_id}`, target: `q-${q.id}`, animated: false, style: { stroke: '#9aabb7', strokeWidth: 1.25 } })
-    q.prerequisite_question_ids.forEach((dependency) => edges.push({ id: `dep-${dependency}-${q.id}`, source: `q-${dependency}`, target: `q-${q.id}`, label: 'requires', labelStyle: { fontSize: 14, fill: '#73818f' }, style: { stroke: '#0f8f83', strokeWidth: 1.5, strokeDasharray: '4 4' } }))
+  const rows = project.questions.map((question) => {
+    const requirement = project.requirements.find((item) => item.id === question.requirement_id)
+    const scenarios = project.scenarios.filter((item) => item.question_ids.includes(question.id))
+    return { question, requirement, scenarios }
   })
-  visibleScenarios.forEach((s, index) => {
-    nodes.push({ id: `s-${s.id}`, position: { x: 705, y: index * 136 }, data: { label: <div className="graph-node-content"><small>FAILURE SCENARIO · {s.severity}/5</small><strong>{s.title}</strong><StatusPill status={s.status} compact /></div> }, style: { width: 218, borderRadius: 9, padding: 12, border: '1px solid #e8dfe9', background: '#fff', boxShadow: '0 2px 6px rgba(17,34,54,.03)' } })
-    s.question_ids.forEach((questionId) => edges.push({ id: `qs-${questionId}-${s.id}`, source: `q-${questionId}`, target: `s-${s.id}`, style: { stroke: '#a8a5bd', strokeWidth: 1.2 } }))
-  })
-  return <div className="decision-graph"><div className="graph-legend"><span><i className="graph-dot requirement-dot" /> Requirements</span><span><i className="graph-dot question-dot-legend" /> Decisions</span><span><i className="graph-dot scenario-dot" /> Failure scenarios</span><span><i className="graph-line" /> Prerequisite</span></div><ReactFlow nodes={nodes} edges={edges} fitView fitViewOptions={{ padding: 0.2 }} minZoom={0.25} maxZoom={1.3} proOptions={{ hideAttribution: true }} nodesDraggable={false} nodesConnectable={false} elementsSelectable><Background color="#e5eaee" gap={20} /><Controls showInteractive={false} /><MiniMap pannable zoomable nodeColor={(node) => node.id.startsWith('req-') ? '#0c8f83' : node.id.startsWith('q-') ? '#d49a4c' : '#7e6c91'} /></ReactFlow></div>
-}
-
-function AgentStudioPage({ project, health, onRun, busy }: {
-  project: ProjectState
-  health: { groq_enabled: boolean; tavily_enabled: boolean; agent_model: string } | null
-  onRun: (task: string, useResearch: boolean) => Promise<void>
-  busy: boolean
-}) {
-  const [task, setTask] = useState('Audit this project for hidden scope assumptions, simulate the highest impact failure paths, and prepare the next client decisions.')
-  const [useResearch, setUseResearch] = useState(true)
-  const [selectedLens, setSelectedLens] = useState('Full scope audit')
-  const [selectedSimulationIndex, setSelectedSimulationIndex] = useState(0)
-  const [selectedSimulationPath, setSelectedSimulationPath] = useState<'a' | 'b'>('a')
-  const run = project.agent_runs?.[0]
-  const activeAgentPath = run?.simulation_paths?.[Math.min(selectedSimulationIndex, Math.max(0, run.simulation_paths.length - 1))]
-  const agentVisualScenario: Scenario | null = activeAgentPath ? {
-    id: `agent-${run?.id}-${selectedSimulationIndex}`,
-    title: activeAgentPath.label,
-    failure_chain: activeAgentPath.description,
-    consequence: (activeAgentPath.scope_changes || []).join(' · '),
-    severity: Math.max(1, Math.min(5, activeAgentPath.risk_score)),
-    requirement_ids: [], question_ids: [],
-    alternative_a: activeAgentPath.scope_changes?.[0] || activeAgentPath.description || 'Interpretation A remains hypothetical.',
-    alternative_b: activeAgentPath.scope_changes?.[1] || 'Alternative implementation path requires client clarification.',
-    evidence_quote: '', status: 'active', residual_risk: 'Recheck after a human verified client answer.', created_at: run?.created_at || new Date().toISOString(),
-  } : null
-  const presets = [
-    { label: 'Full scope audit', value: 'Audit this project for hidden scope assumptions, simulate the highest impact failure paths, and prepare the next client decisions.' },
-    { label: 'Pre mortem', value: 'Stress test the project using counterfactual interpretations. Identify failure chains, affected deliverables, and residual risks.' },
-    { label: 'Clarification plan', value: 'Create a dependency aware client clarification plan. Put mandatory blockers first and explain severity and response effort.' },
-    { label: 'Delivery readiness', value: 'Review the evidence, dependencies, estimate readiness, development readiness, and scope consistency before commitment.' },
-  ]
-  return <div className="page-content agent-page">
-    <SectionHeading eyebrow="LANGGRAPH AGENT WORKFLOW" title="Scope agent studio" description="A research aware agent workflow that plans, retrieves, reasons, validates evidence, and prepares changes for human review." action={<span className="agent-model-pill"><span className={health?.groq_enabled ? 'agent-status-dot online' : 'agent-status-dot'} />{health?.groq_enabled ? health.agent_model : 'Groq not configured'}</span>} />
-    <div className="agent-studio-hero">
-      <div className="agent-hero-copy"><span className="agent-hero-overline">BRIEFREADY INTELLIGENCE ENGINE</span><h2>Make the next decision obvious.</h2><p>Orchestrate scope analysis with GPT OSS 120B, optional Tavily research, deterministic evidence checks, and a reviewable result. The agent never writes assumptions into confirmed scope.</p><div className="agent-capabilities"><span><CheckCircle2 size={14} /> Evidence aware</span><span><GitBranch size={14} /> Dependency guided</span><span><ShieldCheck size={14} /> Human approved</span></div></div>
-      <div className="agent-hero-visual"><div className="agent-orbit orbit-one" /><div className="agent-orbit orbit-two" /><div className="agent-core"><Bot size={35} /><span>AGENT</span></div><div className="agent-orbit-node node-one"><Search size={15} /></div><div className="agent-orbit-node node-two"><Network size={15} /></div><div className="agent-orbit-node node-three"><ShieldCheck size={15} /></div></div>
+  if (!rows.length) return <EmptyState icon={GitBranch} title="No connected decisions yet" detail="The decision map will appear when your request produces clarification questions." />
+  return <div className="decision-map">
+    <div className="decision-map-legend"><span><i className="map-dot map-requirement"/> Requirement</span><span><i className="map-dot map-decision"/> Decision</span><span><i className="map-dot map-impact"/> Possible impact</span></div>
+    <div className="decision-map-head"><span>REQUESTED WORK</span><span>DECISIONS TO CONFIRM</span><span>CONNECTED RISKS</span></div>
+    <div className="decision-map-rows">
+      {rows.map(({ question, requirement, scenarios }) => <div className="decision-map-row" key={question.id}>
+        <div className="decision-map-node requirement-node">
+          <span className="map-node-kicker">REQUIREMENT</span>
+          <strong>{requirement?.title || question.category}</strong>
+          <small>{requirement?.status ? requirement.status.replaceAll('_', ' ') : 'Related request detail'}</small>
+        </div>
+        <div className="decision-map-link"><span/></div>
+        <div className="decision-map-node question-node">
+          <span className="map-node-kicker">CLIENT DECISION</span>
+          <strong>{question.text}</strong>
+          <small>{question.status === 'verified' ? 'Verified response' : question.blocker ? 'Must be resolved before progress' : `Severity ${question.severity}/5`}</small>
+        </div>
+        <div className="decision-map-link"><span/></div>
+        <div className="decision-map-impact-list">
+          {scenarios.length ? scenarios.slice(0, 2).map((scenario) => <div className="decision-map-node impact-node" key={scenario.id}><span className="map-node-kicker">POSSIBLE IMPACT · {scenario.severity}/5</span><strong>{scenario.title}</strong><small>{scenario.consequence}</small></div>) : <div className="decision-map-node impact-node map-no-impact"><strong>No linked risk scenario</strong><small>This decision may still affect deliverables or readiness.</small></div>}
+        </div>
+      </div>)}
     </div>
-    <div className="agent-workspace-grid">
-      <Card className="agent-run-card" padding="lg">
-        <div className="card-heading"><div><div className="eyebrow">NEW AGENT RUN</div><h2>Choose a workflow</h2><p>Runs against the active project request and current scope state.</p></div><span className="micro-label">GUEST SESSION</span></div>
-        <div className="agent-preset-row">{presets.map((preset) => <button key={preset.label} className={selectedLens === preset.label ? 'selected' : ''} onClick={() => { setSelectedLens(preset.label); setTask(preset.value) }}>{preset.label}</button>)}</div>
-        <label className="field-label">Agent instruction</label><textarea className="text-area agent-task-input" value={task} onChange={(event) => { setTask(event.target.value); setSelectedLens('Custom instruction') }} maxLength={3000} />
-        <label className="agent-research-toggle"><input type="checkbox" checked={useResearch} onChange={(event) => setUseResearch(event.target.checked)} /><span className="agent-toggle-copy"><strong>Allow Tavily web research</strong><small>{health?.tavily_enabled ? 'Search public technical and domain references for context. Search results never count as client evidence.' : 'Tavily key not configured. The workflow will run without external research.'}</small></span><span className={health?.tavily_enabled ? 'provider-dot online' : 'provider-dot local'} /></label>
-        {!health?.groq_enabled && <div className="agent-key-warning"><AlertTriangle size={16} /><div><strong>Groq connection required</strong><span>Add GROQ_API_KEY to the backend environment. The key stays server side and is never sent to Vercel.</span></div></div>}
-        <div className="agent-run-footer"><span>{task.length}/3000 characters · {useResearch && health?.tavily_enabled ? 'Research enabled' : 'Local context only'}</span><Button icon={Bot} onClick={() => void onRun(task, useResearch)} disabled={busy || !health?.groq_enabled || task.trim().length < 3}>{busy ? 'Running workflow' : 'Run agent workflow'}</Button></div>
-      </Card>
-      <Card className="agent-pipeline-card" padding="lg"><div className="eyebrow">ORCHESTRATION</div><h2>LangGraph execution path</h2><div className="agent-pipeline">{[
-        ['01', 'Plan', 'Select task and research strategy', <Bot size={16} />],
-        ['02', 'Research', 'Tavily retrieves public context', <Search size={16} />],
-        ['03', 'Reason', 'GPT OSS 120B structures findings', <BrainIcon />],
-        ['04', 'Validate', 'Exact quotes and constraints checked', <ShieldCheck size={16} />],
-        ['05', 'Review', 'Prepare human approval package', <ClipboardCheck size={16} />],
-      ].map(([number, label, detail, icon]) => <div className="agent-pipeline-step" key={String(label)}><span>{number}</span><div className="agent-pipeline-icon">{icon as React.ReactNode}</div><div><strong>{label as string}</strong><small>{detail as string}</small></div><i /></div>)}</div><div className="agent-pipeline-note"><LockKeyhole size={14} /> Research is treated as external context. Only exact source evidence or client verified decisions can support confirmed scope.</div></Card>
-    </div>
-    {run && <div className="agent-result-section">
-      <div className="agent-result-header"><div><div className="eyebrow">LATEST REVIEW PACKAGE</div><h2>Agent findings</h2><p>{formatDate(run.created_at)} · {run.model} · {run.research_used ? 'Tavily research included' : 'Project context only'}</p></div><span className="agent-reviewed-pill"><ShieldCheck size={14} /> Review required</span></div>
-      <Card className="agent-summary-card" padding="lg"><div><div className="eyebrow">SCOPE SYNTHESIS</div><p>{run.summary}</p></div><div className="agent-stage-track">{run.stages.map((stage) => <div key={stage.id} className="agent-stage"><span><Check size={12} /></span><strong>{stage.label}</strong><small>{stage.detail}</small></div>)}</div></Card>
-      <div className="agent-result-metrics"><div><strong>{run.requirements.length}</strong><span>Requirements</span></div><div><strong>{run.risks.length}</strong><span>Failure paths</span></div><div><strong>{run.decisions.length}</strong><span>Decisions</span></div><div><strong>{run.sources.length}</strong><span>References</span></div></div>
-      {agentVisualScenario && <Card className="visual-simulation-card agent-visual-simulation" padding="lg"><div className="visual-simulation-heading"><div><div className="eyebrow">AGENT GENERATED · WHAT IF</div><h2>Explore a counterfactual in 3D</h2><p>Switch branches and compare downstream scope. These paths are hypotheses, not approved requirements.</p></div><div className="agent-simulation-selector">{run.simulation_paths.slice(0, 4).map((path, index) => <button key={`${path.label}-${index}`} className={selectedSimulationIndex === index ? 'active' : ''} onClick={() => { setSelectedSimulationIndex(index); setSelectedSimulationPath('a') }}>Path {String(index + 1).padStart(2, '0')}</button>)}</div></div><div className="visual-path-switch"><button className={selectedSimulationPath === 'a' ? 'active' : ''} onClick={() => setSelectedSimulationPath('a')}>Interpretation A</button><button className={selectedSimulationPath === 'b' ? 'active' : ''} onClick={() => setSelectedSimulationPath('b')}>Interpretation B</button></div><ScopeSimulationVisual scenario={agentVisualScenario} selectedPath={selectedSimulationPath} previewActive /><div className="visual-path-detail"><span>{selectedSimulationPath === 'a' ? 'INTERPRETATION A' : 'INTERPRETATION B'}</span><strong>{selectedSimulationPath === 'a' ? agentVisualScenario.alternative_a : agentVisualScenario.alternative_b}</strong><p>Risk score {agentVisualScenario.severity}/5 · canonical project scope unchanged</p></div></Card>}
-      <div className="agent-result-grid">
-        <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">COUNTERFACTUALS</div><h2>Simulation branches</h2></div></div><div className="agent-simulation-branches">{run.simulation_paths.map((path, index) => <div className="agent-simulation-branch" key={`${path.label}-${index}`}><div className="branch-top"><span>PATH {String(index + 1).padStart(2, '0')}</span><b>{path.risk_score}/5 risk</b></div><strong>{path.label}</strong><p>{path.description}</p><div className="branch-risk-track"><i style={{ width: `${Math.max(8, Math.min(100, path.risk_score * 20))}%` }} /></div><ul>{(path.scope_changes || []).slice(0, 3).map((item: string) => <li key={item}>{item}</li>)}</ul></div>)}</div></Card>
-        <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">DECISION QUEUE</div><h2>Ask the client next</h2></div></div>{run.decisions.length ? <div className="agent-decision-list">{run.decisions.slice(0, 8).map((decision, index) => <div key={`${decision.question}-${index}`}><span>{String(index + 1).padStart(2, '0')}</span><div><strong>{decision.question}</strong><p>{decision.why_it_matters}</p><small>Severity {decision.severity}/5 · Effort {decision.client_effort}/5 {decision.blocker ? '· Blocker' : ''}</small></div></div>)}</div> : <p className="muted">No additional decision questions were generated.</p>}</Card>
-      </div>
-      <div className="agent-result-grid agent-secondary-results">
-        <Card padding="lg"><div className="eyebrow">REQUIREMENT REVIEW</div><h2>Evidence assessment</h2><div className="agent-requirement-list">{run.requirements.slice(0, 12).map((item, index) => <div key={`${item.title}-${index}`}><div><strong>{item.title}</strong><span className={`agent-evidence-state state-${item.evidence_assessment}`}>{String(item.evidence_assessment).replaceAll('_', ' ')}</span></div><p>{item.statement}</p>{item.source_quote && <blockquote>{item.source_quote}</blockquote>}{!item.source_quote_valid && <small>Needs human review. No exact source quote was validated.</small>}</div>)}</div></Card>
-        <Card padding="lg"><div className="eyebrow">NEXT ACTIONS</div><h2>Recommended sequence</h2><div className="agent-action-list">{run.recommended_actions.map((action, index) => <div key={`${action.title}-${index}`}><span>{String(index + 1).padStart(2, '0')}</span><div><strong>{action.title}</strong><p>{action.detail}</p></div><b className={`priority-${action.priority}`}>{action.priority}</b></div>)}</div><div className="agent-source-list"><div className="eyebrow">RESEARCH REFERENCES</div>{run.sources.length ? run.sources.map((source, index) => <a key={`${source.url}-${index}`} href={source.url} target="_blank" rel="noreferrer"><span>{source.title}</span><ExternalLink size={13} /></a>) : <p className="muted small-text">No external sources were used for this run.</p>}</div></Card>
-      </div>
-      <div className="agent-human-review-note"><ShieldCheck size={16} /><div><strong>Nothing was automatically committed to your confirmed brief.</strong><p>Review agent suggestions in the relevant requirement, clarification and assurance screens. This keeps speculative output separate from source confirmed and client verified scope.</p></div></div>
-    </div>}
-    {!run && <Card className="agent-empty-card"><Bot size={24} /><strong>No agent run yet</strong><p>Start with a full scope audit. Your last 20 review packages will be stored in this guest workspace.</p></Card>}
+    <div className="decision-map-foot"><LockKeyhole size={14}/> Connections reflect the current analysis. A hypothetical answer never changes this map or confirmed scope.</div>
   </div>
-}
-
-function BrainIcon() {
-  return <Sparkles size={16} />
 }
 
 function ClarificationPage({ project, queue, onRecordResponse, onVerify, onReject, onEffort, onPreview, onReopen, onNotApplicable, onRestore, busy }: {
@@ -508,16 +515,16 @@ function AssurancePage({ project, readinessData, onSaveBrief, onExport, onReview
   return <div className="page-content"><SectionHeading eyebrow="VALIDATE AND FINALISE" title="Scope assurance and brief compiler" description="Keep unsupported claims out of confirmed scope. Estimate readiness and development readiness are assessed separately." action={<Button variant="secondary" icon={Download} onClick={onExport}>Export brief</Button>} /><div className="assurance-tabs">{[['editor', 'Brief editor', FileText], ['validation', 'Readiness and checks', ShieldCheck], ['revisions', 'Revision proposals', GitCommitHorizontal], ['versions', 'Version history', FileClock]].map(([id, label, Icon]) => { const TabIcon = Icon as typeof FileText; return <button key={id as string} className={tab === id ? 'active' : ''} onClick={() => setTab(id as string)}><TabIcon size={14} />{label as string}{id === 'revisions' && project.revision_proposals.filter((p) => p.status === 'pending').length > 0 && <b>{project.revision_proposals.filter((p) => p.status === 'pending').length}</b>}</button> })}</div>{tab === 'editor' && <BriefEditor project={project} onSave={onSaveBrief} onExport={onExport} busy={busy} />}{tab === 'validation' && <ValidationPanel project={project} readinessData={readinessData} onNavigate={onNavigate} />}{tab === 'revisions' && <RevisionsPanel project={project} onReview={onReviewRevision} busy={busy} />}{tab === 'versions' && <VersionsPanel project={project} onSaveVersion={onSaveVersion} busy={busy} />}</div>
 }
 
-function SettingsPage({ project, health, onReset, onDelete, busy }: { project: ProjectState; health: { ai_enabled: boolean; model: string | null; groq_enabled?: boolean; tavily_enabled?: boolean; agent_model?: string } | null; onReset: () => Promise<void>; onDelete: () => Promise<void>; busy: boolean }) {
-  return <div className="page-content"><SectionHeading eyebrow="WORKSPACE SETTINGS" title="Project settings" description="Manage project data, provider status and the evidence record." /><div className="settings-grid"><Card padding="lg"><div className="eyebrow">PROJECT DETAILS</div><h2>{project.name}</h2><div className="settings-detail-grid"><div><span>Client</span><strong>{project.client || 'Not specified'}</strong></div><div><span>Project type</span><strong>{project.project_type}</strong></div><div><span>Created</span><strong>{formatDate(project.created_at)}</strong></div><div><span>Last updated</span><strong>{formatDate(project.updated_at)}</strong></div><div><span>Current revision</span><strong>{project.revision}</strong></div><div><span>Access mode</span><strong>Guest session</strong></div></div></Card><Card padding="lg"><div className="eyebrow">AI ANALYSIS</div><h2>Provider status</h2><div className="provider-status"><span className={health?.ai_enabled ? 'provider-dot online' : 'provider-dot local'} />{health?.groq_enabled ? 'Groq GPT OSS 120B is configured' : health?.ai_enabled ? 'AI provider is configured' : 'Local rules are active'}</div><p>{health?.groq_enabled ? `The agent workflow uses ${health.agent_model || 'openai/gpt-oss-120b'} through Groq. Exact source evidence is validated by the API before use.` : health?.ai_enabled ? `Configured provider: ${health.model || 'AI'}. Exact source evidence is validated by the API.` : 'No provider key is configured. BriefReady uses its deterministic rule engine and keeps API keys out of the browser.'}</p><div className="privacy-note"><LockKeyhole size={15} /><div><strong>Data handling</strong><p>Project data is isolated by a random guest workspace ID stored in this browser. Production deployments use managed PostgreSQL; local development may use SQLite. Raw request text is not written to application logs. When Groq is enabled, the original request and agent task are sent to Groq for analysis. When Tavily is enabled, bounded public research queries are sent to Tavily. Do not submit confidential client material unless your client has approved provider processing.</p></div></div><p className="helper-text">Default retention is 30 days from the last project update. Expired projects are purged on API startup. Deleting browser storage loses access to this guest workspace; there is no account recovery because login is intentionally disabled.</p></Card><Card className="danger-zone" padding="lg"><div className="eyebrow">DATA CONTROLS</div><h2>Reset or delete this project</h2><p>Reset clears all derived requirements, responses, evidence, decision graph state and versions while keeping the original request. Delete removes the project record from the database.</p><div className="danger-actions"><Button variant="secondary" icon={RotateCcw} onClick={onReset} disabled={busy}>Reset project data</Button><Button variant="danger" icon={Trash2} onClick={onDelete} disabled={busy}>Delete project</Button></div></Card></div></div>
+function SettingsPage({ project, onReset, onDelete, busy }: { project: ProjectState; onReset: () => Promise<void>; onDelete: () => Promise<void>; busy: boolean }) {
+  return <div className="page-content"><SectionHeading eyebrow="SETTINGS" title="Your project" description="Manage the details and saved information for this workspace."/><div className="settings-grid"><Card padding="lg"><div className="eyebrow">PROJECT DETAILS</div><h2>{project.name}</h2><div className="settings-detail-grid"><div><span>Client</span><strong>{project.client||'Not specified'}</strong></div><div><span>Project type</span><strong>{project.project_type}</strong></div><div><span>Created</span><strong>{formatDate(project.created_at)}</strong></div><div><span>Last updated</span><strong>{formatDate(project.updated_at)}</strong></div><div><span>Revision</span><strong>{project.revision}</strong></div><div><span>Access</span><strong>Guest workspace</strong></div></div></Card><Card padding="lg"><div className="eyebrow">YOUR DATA</div><h2>Saved in your workspace</h2><div className="privacy-note"><LockKeyhole size={15}/><div><strong>Your request and analysis are saved</strong><p>This guest workspace is linked to this browser. You can return to it on this device without creating an account. Keep an exported copy of important briefs. Clearing browser storage may remove your access to this guest workspace.</p></div></div><p className="helper-text">You can reset the analysis while keeping the original request, or permanently delete this project and its saved history.</p></Card><Card className="danger-zone" padding="lg"><div className="eyebrow">DATA CONTROLS</div><h2>Reset or delete this project</h2><p>Reset removes findings, decisions and review history while keeping the original request. Delete removes the project and its saved data.</p><div className="danger-actions"><Button variant="secondary" icon={RotateCcw} onClick={onReset} disabled={busy}>Reset analysis</Button><Button variant="danger" icon={Trash2} onClick={onDelete} disabled={busy}>Delete project</Button></div></Card></div></div>
 }
 
 function NewProjectForm({ onCreate, busy, onCancel }: { onCreate: (data: { name: string; client: string; project_type: string; request_text: string }) => Promise<void>; busy: boolean; onCancel: () => void }) {
-  const [name, setName] = useState('')
+  const [name, setName] = useState('New project')
   const [client, setClient] = useState('')
   const [projectType, setProjectType] = useState('Website')
-  const [request, setRequest] = useState('')
-  return <form className="modal-body" onSubmit={(e) => { e.preventDefault(); void onCreate({ name, client, project_type: projectType, request_text: request }) }}><p className="muted">Start with one client request. The first version focuses on common website projects and a single active workspace.</p><label className="field-label">Project name</label><input required className="text-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Example: BloomCart website" /><label className="field-label">Client name</label><input className="text-input" value={client} onChange={(e) => setClient(e.target.value)} placeholder="Business or client" /><label className="field-label">Project type</label><select className="text-input" value={projectType} onChange={(e) => setProjectType(e.target.value)}><option>Website</option><option>Web application</option><option>Mobile application</option><option>Software project</option></select><label className="field-label">Original client request</label><textarea required minLength={20} className="text-area large-area" value={request} onChange={(e) => setRequest(e.target.value)} placeholder="Paste the original client message exactly as received." /><div className="modal-actions"><Button variant="secondary" onClick={onCancel}>Cancel</Button><Button type="submit" icon={Plus} disabled={busy || request.trim().length < 20}>{busy ? 'Creating' : 'Create workspace'}</Button></div></form>
+  const [request, setRequest] = useState(STARTER_REQUEST)
+  return <form className="modal-body" onSubmit={(e) => { e.preventDefault(); void onCreate({ name, client, project_type: projectType, request_text: request }) }}><p className="muted">Start with the request you received. You can change every detail before analysing it.</p><label className="field-label">Project name</label><input required className="text-input" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Website redesign" /><label className="field-label">Client name</label><input className="text-input" value={client} onChange={(e) => setClient(e.target.value)} placeholder="Business or client" /><label className="field-label">Project type</label><select className="text-input" value={projectType} onChange={(e) => setProjectType(e.target.value)}><option>Website</option><option>Web application</option><option>Mobile application</option><option>Software project</option></select><label className="field-label">Original client request</label><textarea required minLength={20} className="text-area large-area" value={request} onChange={(e) => setRequest(e.target.value)} placeholder="Paste the original client message exactly as received." /><div className="modal-actions"><Button variant="secondary" onClick={onCancel}>Cancel</Button><Button type="submit" icon={Plus} disabled={busy || request.trim().length < 20}>{busy ? 'Creating' : 'Create workspace'}</Button></div></form>
 }
 
 function App() {
@@ -525,16 +532,16 @@ function App() {
   const [projects, setProjects] = useState<ProjectListItem[]>([])
   const [readinessData, setReadinessData] = useState<ReadinessData | null>(null)
   const [queue, setQueue] = useState<QueueQuestion[]>([])
-  const [health, setHealth] = useState<{ ai_enabled: boolean; model: string | null; groq_enabled: boolean; tavily_enabled: boolean; agent_model: string } | null>(null)
   const [view, setView] = useState<'landing' | 'app'>('landing')
-  const [page, setPage] = useState<Page>('workspace')
-  const [persona, setPersona] = useState<Persona>('Freelancer')
+  const [page, setPage] = useState<Page>('analyse')
   const [busy, setBusy] = useState(false)
+  const [savingDraft, setSavingDraft] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [toast, setToast] = useState<{ message: string; kind: 'success' | 'error' | 'info' } | null>(null)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
 
   const notify = useCallback((message: string, kind: 'success' | 'error' | 'info' = 'success') => setToast({ message, kind }), [])
 
@@ -546,7 +553,7 @@ function App() {
     } catch (err) {
       setReadinessData(null)
       setQueue([])
-      notify(err instanceof Error ? err.message : 'Unable to load project analysis.', 'error')
+      notify(err instanceof Error ? err.message : 'Unable to load project details.', 'error')
     }
   }, [notify])
 
@@ -565,35 +572,30 @@ function App() {
     let active = true
     const init = async () => {
       try {
-        const [healthData, list] = await Promise.all([api.health(), api.listProjects()])
+        const list = await api.listProjects()
         if (!active) return
-        setHealth(healthData)
         setProjects(list)
         if (list.length) {
           const current = await api.getProject(list[0].id)
           if (!active) return
           setProject(current)
           await loadSupplemental(current.id)
-        } else {
-          let sample = await api.createSample()
-          sample = await api.analyse(sample.id)
-          if (!active) return
-          setProject(sample)
-          await refreshProjects()
-          await loadSupplemental(sample.id)
         }
       } catch (err) {
-        if (active) setError(err instanceof Error ? err.message : 'BriefReady could not connect to its API.')
+        if (active) setError(err instanceof Error ? err.message : 'BriefReady could not connect to your workspace.')
       } finally {
         if (active) setLoading(false)
       }
     }
     void init()
     return () => { active = false }
-  }, [loadSupplemental, refreshProjects])
+  }, [loadSupplemental])
 
   useEffect(() => {
-    const handleNavigate = (event: Event) => setPage((event as CustomEvent<Page>).detail)
+    const handleNavigate = (event: Event) => {
+      setPage((event as CustomEvent<Page>).detail)
+      setMobileNavOpen(false)
+    }
     window.addEventListener('briefready:navigate', handleNavigate)
     return () => window.removeEventListener('briefready:navigate', handleNavigate)
   }, [])
@@ -616,15 +618,60 @@ function App() {
     }
   }, [project?.id, loadProject, refreshProjects, notify])
 
+  const handleLaunch = async () => {
+    setView('app')
+    setPage('analyse')
+    setError('')
+    setBusy(true)
+    window.scrollTo({ top: 0, behavior: 'auto' })
+    try {
+      const list = await api.listProjects()
+      setProjects(list)
+      if (list.length) {
+        await loadProject(list[0].id)
+      } else {
+        const created = await api.createProject({ name: 'New project', client: '', project_type: 'Website', request_text: STARTER_REQUEST })
+        setProject(created)
+        await refreshProjects()
+        await loadSupplemental(created.id)
+      }
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Could not open your guest workspace.'
+      setError(message)
+      notify(message, 'error')
+    } finally {
+      setBusy(false)
+      setLoading(false)
+    }
+  }
+
+  const handleSaveDraft = useCallback(async (requestText: string) => {
+    if (!project || busy || savingDraft || requestText === project.request_text) return
+    setSavingDraft(true)
+    try {
+      const updated = await api.updateProject(project.id, { request_text: requestText })
+      setProject(updated)
+      setReadinessData(null)
+      setQueue([])
+      await refreshProjects()
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Draft could not be saved.', 'error')
+    } finally {
+      setSavingDraft(false)
+    }
+  }, [project?.id, project?.request_text, busy, savingDraft, refreshProjects, notify])
+
   const handleAnalyse = async (requestText: string) => {
     if (!project) return
+    if (requestText.trim().length < 20) { notify('Add a little more detail to the client request before analysing.', 'error'); return }
     setBusy(true)
     try {
-      await api.updateProject(project.id, { request_text: requestText })
+      await api.updateProject(project.id, { request_text: requestText, name: project.name === 'New project' ? titleFromRequest(requestText) : project.name })
       await api.analyse(project.id)
       await loadProject(project.id)
       await refreshProjects()
-      notify('Request analysed. Evidence and decisions are ready to review.')
+      setPage('analyse')
+      notify('Your analysis is ready. Review the findings below.')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Analysis could not be completed.', 'error')
     } finally {
@@ -633,63 +680,38 @@ function App() {
   }
 
   const handleRequirementUpdate = async (id: string, data: Record<string, unknown>) => {
-    await runAction(() => api.updateRequirement(project!.id, id, data), 'Requirement review saved.')
+    await runAction(() => api.updateRequirement(project!.id, id, data), 'Finding review saved.')
   }
-
   const handleRecordResponse = async (questionId: string, text: string, answer: string) => {
-    await runAction(() => api.recordResponse(project!.id, questionId, text, answer), 'Response saved for human review.')
+    await runAction(() => api.recordResponse(project!.id, questionId, text, answer), 'Response saved for review.')
   }
-
   const handleVerify = async (questionId: string, responseId: string, answer: string) => {
-    await runAction(() => api.verifyResponse(project!.id, questionId, responseId, answer, 'Reviewed and approved in the project workspace.'), 'Decision verified. Linked scope checks have been updated.')
+    await runAction(() => api.verifyResponse(project!.id, questionId, responseId, answer, 'Reviewed and approved in the project workspace.'), 'Decision verified. Related scope checks have been updated.')
   }
-
   const handleReject = async (questionId: string, responseId: string) => {
     await runAction(() => api.verifyResponse(project!.id, questionId, responseId, '', 'Please provide a clearer decision.', false), 'Response returned for clarification.')
   }
-
   const handleEffort = async (questionId: string, effort: number, reason: string) => {
-    await runAction(() => api.updateEffort(project!.id, questionId, effort, reason), 'Client effort score updated and reason recorded.')
+    await runAction(() => api.updateEffort(project!.id, questionId, effort, reason), 'Answer effort updated.')
   }
-
   const handleNotApplicable = async (questionId: string) => {
     if (!project) return
-    const reason = window.prompt('Record why this decision does not apply to the agreed project scope.', 'Reviewed as outside this project scope.')
+    const reason = window.prompt('Why does this decision not apply to the project?', 'Reviewed as outside this project scope.')
     if (!reason?.trim()) return
-    await runAction(() => api.updateApplicability(project.id, questionId, 'not_applicable', reason.trim()), 'Decision marked not applicable. Its review note remains in the project history.')
+    await runAction(() => api.updateApplicability(project.id, questionId, 'not_applicable', reason.trim()), 'Decision marked as not applicable.')
   }
-
   const handleRestoreQuestion = async (questionId: string) => {
     if (!project) return
-    await runAction(() => api.updateApplicability(project.id, questionId, 'applicable', 'Restored for clarification after scope review.'), 'Decision returned to the active clarification queue.')
+    await runAction(() => api.updateApplicability(project.id, questionId, 'applicable', 'Restored for clarification after scope review.'), 'Decision returned to the clarification queue.')
   }
-
   const handlePreview = async (questionId: string, answer: string) => {
     if (!project) return null
     try { return await api.previewAnswer(project.id, questionId, answer) } catch (err) { notify(err instanceof Error ? err.message : 'Preview failed.', 'error'); return null }
   }
-
-  const handleAgentRun = async (task: string, useResearch: boolean) => {
-    if (!project) return
-    setBusy(true)
-    try {
-      const result = await api.runAgent(project.id, task, useResearch)
-      setProject(result.project)
-      await refreshProjects()
-      await loadSupplemental(project.id)
-      notify('Agent workflow completed. Review package saved to this guest workspace.')
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Agent workflow failed.', 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
-
   const handleSaveBrief = async (brief: BriefSection) => {
     if (!project) return
     await runAction(() => api.updateBrief(project.id, brief, 'Saved a reviewed editable project brief.'), 'Brief saved as a new version.')
   }
-
   const handleExport = async () => {
     if (!project) return
     try {
@@ -701,19 +723,16 @@ function App() {
       anchor.download = result.filename
       anchor.click()
       URL.revokeObjectURL(href)
-      notify('Markdown brief exported.')
-    } catch (err) { notify(err instanceof Error ? err.message : 'Export failed.', 'error') }
+      notify('Brief downloaded.')
+    } catch (err) { notify(err instanceof Error ? err.message : 'Download failed.', 'error') }
   }
-
   const handleRevisionReview = async (id: string, approved: boolean) => {
-    await runAction(() => api.reviewRevision(project!.id, id, approved, approved ? 'Human approved the brief revision.' : 'Revision dismissed after review.'), approved ? 'Brief revision approved and versioned.' : 'Revision dismissed.')
+    await runAction(() => api.reviewRevision(project!.id, id, approved, approved ? 'Human approved the brief revision.' : 'Revision dismissed after review.'), approved ? 'Brief revision approved.' : 'Revision dismissed.')
   }
-
   const handleSaveVersion = async () => {
     if (!project) return
     await runAction(() => api.createVersion(project.id, 'Manual scope checkpoint.'), 'Version checkpoint saved.')
   }
-
   const handleCreateProject = async (data: { name: string; client: string; project_type: string; request_text: string }) => {
     setBusy(true)
     try {
@@ -724,27 +743,24 @@ function App() {
       await refreshProjects()
       await loadSupplemental(newState.id)
       setNewProjectOpen(false)
-      setPage('workspace')
-      notify('New project workspace created.')
+      setPage('analyse')
+      setMobileNavOpen(false)
+      notify('Your new project is ready to analyse.')
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Project creation failed.', 'error')
-    } finally {
-      setBusy(false)
-    }
+    } finally { setBusy(false) }
   }
-
   const handleSwitchProject = async (id: string) => {
     setBusy(true)
-    try { await loadProject(id); setPage('workspace') } catch (err) { notify(err instanceof Error ? err.message : 'Could not open project.', 'error') } finally { setBusy(false) }
+    try { await loadProject(id); setPage('overview'); setMobileNavOpen(false) } catch (err) { notify(err instanceof Error ? err.message : 'Could not open project.', 'error') } finally { setBusy(false) }
   }
-
   const handleReset = async () => {
-    if (!project || !window.confirm('Reset all analysis and derived project data? The original client request will remain.')) return
-    await runAction(() => api.resetProject(project.id), 'Project analysis data reset.')
+    if (!project || !window.confirm('Reset all findings and review history? The original request will remain.')) return
+    await runAction(() => api.resetProject(project.id), 'Analysis reset. Your original request is still saved.')
+    setPage('analyse')
   }
-
   const handleDelete = async () => {
-    if (!project || !window.confirm(`Delete ${project.name} and all of its saved project data? This cannot be undone.`)) return
+    if (!project || !window.confirm(`Delete ${project.name} and all of its saved information? This cannot be undone.`)) return
     setBusy(true)
     try {
       await api.deleteProject(project.id)
@@ -752,57 +768,49 @@ function App() {
       setProjects(remaining)
       if (remaining.length) {
         await loadProject(remaining[0].id)
+        setPage('overview')
       } else {
-        let sample = await api.createSample()
-        sample = await api.analyse(sample.id)
-        setProject(sample)
-        await refreshProjects()
-        await loadSupplemental(sample.id)
+        setProject(null)
+        setReadinessData(null)
+        setQueue([])
+        setView('landing')
       }
       notify('Project deleted.')
-      setPage('workspace')
     } catch (err) { notify(err instanceof Error ? err.message : 'Project deletion failed.', 'error') } finally { setBusy(false) }
   }
 
-  if (view === 'landing') return <Landing onLaunch={function launchApp() { setView('app'); window.scrollTo(0, 0) }} />
-  if (loading) return <LoadingSpinner fullScreen title="BriefReady" messages={['Preparing your workspace', 'Connecting to the API', 'Loading your projects', 'Almost ready']} />
-  if (error) return <div className="connection-error"><div className="connection-card"><div className="brand-mark large">B</div><div className="eyebrow">WORKSPACE CONNECTION</div><h1>BriefReady could not reach the API.</h1><p>{error}</p><div className="connection-steps"><strong>Start the backend</strong><code>cd backend</code><code>python -m venv .venv</code><code>pip install -r requirements.txt</code><code>uvicorn app.main:app --reload</code></div><Button onClick={() => window.location.reload()} icon={RefreshCw}>Retry connection</Button></div></div>
+  if (view === 'landing') return <Landing onLaunch={() => void handleLaunch()} />
+  if (loading && !project) return <LoadingSpinner fullScreen title="BriefReady" messages={['Opening your workspace', 'Loading saved projects', 'Getting things ready']} />
+  if (error && !project) return <div className="connection-error"><div className="connection-card"><div className="brand-mark large">B</div><div className="eyebrow">WORKSPACE CONNECTION</div><h1>We could not open your workspace.</h1><p>{error}</p><Button onClick={() => void handleLaunch()} icon={RefreshCw}>Try again</Button><Button variant="ghost" onClick={() => {setView('landing');setError('')}}>Back to home</Button></div></div>
   if (!project) return null
 
   const selectedNav = navItems.find((item) => item.id === page)
-  const openQuestions = project.questions.filter((q) => q.status !== 'verified' && q.status !== 'not_applicable').length
-  const personaHint: Record<Persona, string> = {
-    Freelancer: 'Focus on evidence and estimate readiness before committing to the client.',
-    Agency: 'Stress test delivery risk and review every scope change before it creates rework.',
-    'Project lead': 'Resolve dependencies and unblock the decisions that affect downstream work.',
-    Client: 'Review concise questions and confirm the intended deliverables before commitment.',
-  }
-
+  const openQuestions = project.questions.filter((item) => !['verified','not_applicable'].includes(item.status)).length
   return <div className="app-shell">
-    <aside className={cn('sidebar', sidebarCollapsed && 'sidebar-collapsed')}>
-      <div className="sidebar-brand"><div className="brand-mark">B</div><div className="brand-wordmark"><strong>BriefReady</strong><span>SCOPE INTELLIGENCE</span></div><button className="collapse-control" onClick={() => setSidebarCollapsed((value) => !value)} aria-label="Toggle sidebar"><PanelLeftClose size={16} /></button></div>
-      <div className="sidebar-project"><div className="project-avatar">{project.name.slice(0, 1).toUpperCase()}</div><div className="sidebar-project-copy"><span>Current project</span><select aria-label="Current project" value={project.id} onChange={(e) => void handleSwitchProject(e.target.value)}>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></div><ChevronDown size={14} /></div>
-      <nav className="sidebar-nav">{navItems.map((item) => <div key={item.id}>{item.section && <div className="nav-section-label">{item.section}</div>}<button className={cn('nav-item', page === item.id && 'active')} onClick={() => setPage(item.id)}><item.icon size={17} /><span>{item.label}</span>{item.hint && <small>{item.hint}</small>}{item.id === 'clarification' && openQuestions > 0 && <b>{openQuestions}</b>}</button></div>)}</nav>
-      <div className="sidebar-bottom"><div className="sidebar-help"><div className="help-icon"><BookOpen size={15} /></div><div><strong>Five stage workflow</strong><span>Analyse, simulate, clarify, validate, finalise</span></div></div><div className="team-identity"><div className="team-avatar">G</div><div><strong>Guest workspace</strong><span>Private browser session</span></div><MoreHorizontal size={16} /></div></div>
+    {mobileNavOpen && <button type="button" className="sidebar-backdrop" aria-label="Close navigation" onClick={()=>setMobileNavOpen(false)}/>}
+    <aside className={cn('sidebar', sidebarCollapsed && 'sidebar-collapsed', mobileNavOpen && 'sidebar-mobile-open')}>
+      <div className="sidebar-brand"><div className="brand-mark">B</div><div className="brand-wordmark"><strong>BriefReady</strong><span>PROJECT WORKSPACE</span></div><button className="collapse-control" onClick={()=>mobileNavOpen ? setMobileNavOpen(false) : setSidebarCollapsed((value)=>!value)} aria-label={mobileNavOpen ? 'Close navigation' : 'Collapse navigation'}><PanelLeftClose size={16}/></button></div>
+      <div className="sidebar-project"><div className="project-avatar">{project.name.slice(0,1).toUpperCase()}</div><div className="sidebar-project-copy"><span>Current project</span><select aria-label="Current project" value={project.id} onChange={(event)=>void handleSwitchProject(event.target.value)}>{projects.map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></div><ChevronDown size={14}/></div>
+      <nav className="sidebar-nav">{navItems.map((item)=><div key={item.id}>{item.section&&<div className="nav-section-label">{item.section}</div>}<button className={cn('nav-item',page===item.id&&'active')} onClick={()=>{setPage(item.id);setMobileNavOpen(false)}}><item.icon size={17}/><span>{item.label}</span>{item.id==='clarification'&&openQuestions>0&&<b>{openQuestions}</b>}</button></div>)}</nav>
+      <div className="sidebar-bottom"><div className="sidebar-help"><div className="help-icon"><ShieldCheck size={15}/></div><div><strong>Your work is saved</strong><span>Return to this browser to continue</span></div></div><div className="team-identity"><div className="team-avatar">G</div><div><strong>Guest workspace</strong><span>No account required</span></div><MoreHorizontal size={16}/></div></div>
     </aside>
-
     <main className="main-shell">
-      <header className="topbar"><div className="breadcrumb"><span>BriefReady</span><ChevronRight size={13} /><strong>{project.name}</strong>{selectedNav && <><ChevronRight size={13} /><span>{selectedNav.label}</span></>}</div><div className="topbar-right"><span className={cn("save-state", busy && "save-state-busy")}>{busy ? <RefreshCw size={12} className="spinner-icon" /> : <span />} {busy ? "Working" : "Saved"}</span><div className="persona-select"><UserRound size={14} /><select value={persona} onChange={(e) => setPersona(e.target.value as Persona)} aria-label="Workflow perspective"><option>Freelancer</option><option>Agency</option><option>Project lead</option><option>Client</option></select></div><span className="no-auth-label">GUEST SESSION</span></div></header>
-      <div className="workspace-bar"><div className="workspace-bar-left"><span className="workspace-type">{project.project_type}</span><span className="workspace-dot">•</span><span className="workspace-client">{project.client || 'Client not set'}</span><span className="workspace-dot">•</span><span className="workspace-date">Updated {formatDate(project.updated_at)}</span></div><div className="workspace-bar-right"><span className="revision-label">REV {String(project.revision).padStart(3, '0')}</span><Button variant="secondary" size="sm" icon={Plus} onClick={() => setNewProjectOpen(true)}>New project</Button></div></div>
-      <div className="persona-hint"><span className="persona-hint-icon"><UserRound size={13} /></span>{personaHint[persona]}</div>
-      {page === 'workspace' && <><div className="workflow-wrapper"><WorkflowRail project={project} /></div><WorkspacePage project={project} readinessData={readinessData} onAnalyse={handleAnalyse} onNavigate={setPage} busy={busy} /></>}
-      {page === 'requirements' && <RequirementsPage project={project} onUpdate={handleRequirementUpdate} busy={busy} />}
-      {page === 'premortem' && <PremortemPage project={project} onPreview={handlePreview} onReviewScenario={async (scenarioId, status) => { await runAction(() => api.reviewScenario(project.id, scenarioId, status, status === 'false_positive' ? 'Reviewed and excluded from risk ranking.' : 'Returned to active review.'), status === 'false_positive' ? 'Scenario excluded as a false positive.' : 'Scenario returned to active review.') }} />}
-      {page === 'agent' && <AgentStudioPage project={project} health={health} onRun={handleAgentRun} busy={busy} />}
-      {page === 'clarification' && <ClarificationPage project={project} queue={queue} onRecordResponse={handleRecordResponse} onVerify={handleVerify} onReject={handleReject} onEffort={handleEffort} onPreview={handlePreview} onReopen={async (id) => { await runAction(() => api.reopenQuestion(project.id, id), 'Decision reopened. Related scenarios are active again.') }} onNotApplicable={handleNotApplicable} onRestore={handleRestoreQuestion} busy={busy} />}
-      {page === 'assurance' && <AssurancePage project={project} readinessData={readinessData} onSaveBrief={handleSaveBrief} onExport={handleExport} onReviewRevision={handleRevisionReview} onSaveVersion={handleSaveVersion} onNavigate={setPage} busy={busy} />}
-      {page === 'settings' && <SettingsPage project={project} health={health} onReset={handleReset} onDelete={handleDelete} busy={busy} />}
-      <footer className="app-footer"><span>BriefReady</span><span>Evidence first scope intelligence</span><span>Team NAVKALP · 2026</span></footer>
+      <header className="topbar"><div className="topbar-left"><button className="mobile-nav-toggle" type="button" onClick={()=>setMobileNavOpen(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="breadcrumb"><span>BriefReady</span><ChevronRight size={13}/><strong>{project.name}</strong>{selectedNav&&<><ChevronRight size={13}/><span>{selectedNav.label}</span></>}</div></div><div className="topbar-right"><span className={cn('save-state',busy&&'save-state-busy')}>{busy?<RefreshCw size={12} className="spinner-icon"/>:<span/>}{busy?'Working':'Saved'}</span><span className="no-auth-label">GUEST WORKSPACE</span></div></header>
+      <div className="workspace-bar"><div className="workspace-bar-left"><span className="workspace-type">{project.project_type}</span><span className="workspace-dot">•</span><span className="workspace-client">{project.client||'No client added'}</span><span className="workspace-dot">•</span><span className="workspace-date">Updated {formatDate(project.updated_at)}</span></div><div className="workspace-bar-right"><span className="revision-label">REV {String(project.revision).padStart(3,'0')}</span><Button variant="secondary" size="sm" icon={Plus} onClick={()=>setNewProjectOpen(true)}>New project</Button></div></div>
+      {page==='overview'&&<OverviewPage project={project} readinessData={readinessData} onNavigate={setPage}/>}
+      {page==='analyse'&&<AnalysePage project={project} onAnalyse={handleAnalyse} onSaveDraft={handleSaveDraft} onUpdateRequirement={handleRequirementUpdate} onNavigate={setPage} busy={busy} savingDraft={savingDraft}/>}
+      {page==='whatif'&&<WhatIfPage project={project} onPreview={handlePreview}/>}
+      {page==='premortem'&&<PremortemPage project={project} onReviewScenario={async(scenarioId,status)=>{await runAction(()=>api.reviewScenario(project.id,scenarioId,status,status==='false_positive'?'Reviewed and excluded from risk ranking.':'Returned to active review.'),status==='false_positive'?'Scenario marked as not relevant.':'Scenario restored to review.')}}/>}
+      {page==='clarification'&&<ClarificationPage project={project} queue={queue} onRecordResponse={handleRecordResponse} onVerify={handleVerify} onReject={handleReject} onEffort={handleEffort} onPreview={handlePreview} onReopen={async(id)=>{await runAction(()=>api.reopenQuestion(project.id,id),'Decision reopened. Related risks are active again.')}} onNotApplicable={handleNotApplicable} onRestore={handleRestoreQuestion} busy={busy}/>}
+      {page==='assurance'&&<AssurancePage project={project} readinessData={readinessData} onSaveBrief={handleSaveBrief} onExport={handleExport} onReviewRevision={handleRevisionReview} onSaveVersion={handleSaveVersion} onNavigate={setPage} busy={busy}/>}
+      {page==='settings'&&<SettingsPage project={project} onReset={handleReset} onDelete={handleDelete} busy={busy}/>}
+      <footer className="app-footer"><span>BriefReady</span><span>Your project scope, clearly understood</span><span>Private guest workspace</span></footer>
     </main>
-    <Modal open={newProjectOpen} title="Create a project workspace" onClose={() => setNewProjectOpen(false)} wide><NewProjectForm onCreate={handleCreateProject} busy={busy} onCancel={() => setNewProjectOpen(false)} /></Modal>
-    {busy && <LoadingSpinner fullScreen title="BriefReady" />}
-    {toast && <CenterToast message={toast.message} kind={toast.kind} onClose={function closeToast() { setToast(null) }} />}
+    <Modal open={newProjectOpen} title="Create a new project" onClose={()=>setNewProjectOpen(false)} wide><NewProjectForm onCreate={handleCreateProject} busy={busy} onCancel={()=>setNewProjectOpen(false)}/></Modal>
+    {busy&&<LoadingSpinner fullScreen title="BriefReady" messages={['Reviewing the request','Finding open decisions','Checking possible delivery risks','Preparing the results']}/>}
+    {toast&&<CenterToast message={toast.message} kind={toast.kind} onClose={()=>setToast(null)}/>}
   </div>
 }
+
 
 export default App
