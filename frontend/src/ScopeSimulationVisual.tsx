@@ -475,12 +475,7 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
       scene.remove(world)
       if (graphGroup.parent) graphGroup.parent.remove(graphGroup)
       disposeGraphGroup(graphGroup)
-      scene.traverse((object) => {
-        if (object instanceof THREE.Light) {
-          // Lights own no GPU geometry or materials.
-          object.removeFromParent()
-        }
-      })
+      scene.clear()
       renderer.renderLists.dispose()
       renderer.dispose()
       if (renderer.domElement.parentElement === host) host.removeChild(renderer.domElement)
