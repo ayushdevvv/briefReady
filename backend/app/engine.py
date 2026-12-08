@@ -416,10 +416,30 @@ def _prerequisites_satisfied(question: Question, questions: list[Question]) -> b
     return all(by_id.get(dep) is not None and by_id[dep].status in {"verified", "not_applicable"} for dep in question.prerequisite_question_ids)
 
 
+def _question_score_audit(question: Question) -> str:
+    proposed_severity = question.severity_proposed if question.severity_proposed is not None else question.severity
+    proposed_effort = question.effort_proposed if question.effort_proposed is not None else question.effort
+    audit = (
+        f"Model proposal: severity {proposed_severity}/5, answer effort {proposed_effort}/5. "
+        f"Final scores: severity {question.severity}/5, answer effort {question.effort}/5. "
+        f"Model confidence {round(question.model_confidence * 100)}%."
+    )
+    if question.human_override:
+        reason = question.severity_override_reason or question.effort_override_reason or "Reason recorded in the scoring audit."
+        audit += f" Human override: {reason}"
+    return audit
+
+
 def clarification_queue(state: ProjectState) -> list[dict[str, Any]]:
     scenarios_by_id = {s.id: s for s in state.scenarios if s.status == "active"}
+    unresolved_scenario_ids = {
+        sid for q in state.questions
+        if q.status in {"open", "responded", "deferred"} and q.applicability != "not_applicable"
+        for sid in q.scenario_ids
+    }
     answered_scenarios = {
         sid for q in state.questions if q.status == "verified" for sid in q.scenario_ids
+        if sid not in unresolved_scenario_ids
     }
     eligible = [
         q for q in state.questions
@@ -454,6 +474,10 @@ def clarification_queue(state: ProjectState) -> list[dict[str, Any]]:
             "new_scenario_ids": new_ids,
             "explanation": f"Covers {len(new_ids)} new scenario(s) with severity total {marginal}. Divided by answer effort {q.effort} gives {priority:.2f}.",
         }
+        q.scoring_explanation = (
+            f"Marginal weighted risk coverage {marginal} ÷ final answer effort {q.effort} "
+            f"= priority {priority:.2f}. Each unresolved scenario is counted once. {_question_score_audit(q)}"
+        )
         covered.update(new_ids)
         selected.append(q)
     ordered = blockers + selected
@@ -462,6 +486,16 @@ def clarification_queue(state: ProjectState) -> list[dict[str, Any]]:
         scenario_ids = list(dict.fromkeys(q.scenario_ids))
         scenario_coverage = [scenarios_by_id[sid] for sid in scenario_ids if sid in scenarios_by_id]
         detail = scored_details.get(q.id, {})
+        if q.blocker:
+            q.scoring_explanation = (
+                "Mandatory blocker: ordered before scored questions regardless of the coverage-to-effort ratio. "
+                + _question_score_audit(q)
+            )
+        elif not q.scoring_explanation:
+            q.scoring_explanation = (
+                detail.get("explanation", "No new unresolved scenario coverage at the current queue state.")
+                + " " + _question_score_audit(q)
+            )
         output.append({
             **q.model_dump(), "rank": index,
             "priority": 1000 + q.severity if q.blocker else detail.get("priority", 0),
@@ -478,6 +512,10 @@ def clarification_queue(state: ProjectState) -> list[dict[str, Any]]:
         if q.id in selected_ids or not _prerequisites_satisfied(q, state.questions):
             continue
         scenario_coverage = [scenarios_by_id[sid] for sid in dict.fromkeys(q.scenario_ids) if sid in scenarios_by_id]
+        q.scoring_explanation = (
+            "Deferred from the minimum set because higher ranked questions already cover its unresolved scenarios. "
+            + _question_score_audit(q)
+        )
         output.append({
             **q.model_dump(), "rank": None, "priority": 0, "marginal_coverage": 0,
             "new_scenario_ids": [], "coverage_count": len(scenario_coverage),

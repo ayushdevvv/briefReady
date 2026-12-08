@@ -56,9 +56,21 @@ class Question(BaseModel):
     prerequisite_question_ids: list[str] = Field(default_factory=list)
     unlocks_question_ids: list[str] = Field(default_factory=list)
     scenario_ids: list[str] = Field(default_factory=list)
+    # `severity` and `effort` remain the final scores used by the original queue formula.
+    # Proposed scores and override metadata are retained separately for auditability.
     severity: int = Field(default=3, ge=1, le=5)
+    severity_proposed: int | None = Field(default=None, ge=1, le=5)
     effort: int = Field(default=2, ge=1, le=5)
-    effort_proposed: int = Field(default=2, ge=1, le=5)
+    effort_proposed: int | None = Field(default=None, ge=1, le=5)
+    model_confidence: float = Field(default=0.5, ge=0, le=1)
+    scoring_explanation: str = ""
+    evidence_source: Literal["request", "client_response", "none"] = "none"
+    evidence_quote: str = ""
+    evidence_response_id: str | None = None
+    adaptive_suggestion_id: str | None = None
+    adaptive_reason: str = ""
+    human_override: bool = False
+    severity_override_reason: str = ""
     effort_override_reason: str = ""
     status: QuestionStatus = "open"
     response_text: str = ""
@@ -67,6 +79,19 @@ class Question(BaseModel):
     verified_at: str | None = None
     resolution_note: str = ""
     sort_priority: float = 0
+    adaptive_depth: int = Field(default=0, ge=0, le=2)
+
+    def model_post_init(self, __context: Any) -> None:
+        if self.severity_proposed is None:
+            self.severity_proposed = self.severity
+        if self.effort_proposed is None:
+            self.effort_proposed = self.effort
+        if not self.scoring_explanation:
+            self.scoring_explanation = (
+                f"Initial score proposal: severity {self.severity_proposed}/5 and answer effort "
+                f"{self.effort_proposed}/5; model confidence {round(self.model_confidence * 100)}%. "
+                "The active clarification queue calculates marginal risk coverage and final priority."
+            )
 
 
 class ResponseRecord(BaseModel):
@@ -78,6 +103,32 @@ class ResponseRecord(BaseModel):
     created_at: str
     reviewed_at: str | None = None
     reviewer_note: str = ""
+
+
+class AdaptiveQuestionSuggestion(BaseModel):
+    id: str
+    source_question_id: str
+    requirement_id: str
+    text: str
+    context: str = ""
+    category: str = "Scope"
+    blocker: bool = False
+    proposed_severity: int = Field(default=3, ge=1, le=5)
+    proposed_effort: int = Field(default=2, ge=1, le=5)
+    model_confidence: float = Field(default=0.5, ge=0, le=1)
+    scoring_explanation: str = ""
+    evidence_source: Literal["request", "client_response"]
+    evidence_quote: str
+    evidence_response_id: str | None = None
+    approved_answer: str = ""
+    scenario_ids: list[str] = Field(default_factory=list)
+    prerequisite_question_ids: list[str] = Field(default_factory=list)
+    reason: str
+    depth: int = Field(default=1, ge=1, le=2)
+    status: Literal["pending", "accepted", "dismissed"] = "pending"
+    accepted_question_id: str | None = None
+    created_at: str
+    reviewed_at: str | None = None
 
 
 class ActivityItem(BaseModel):
@@ -211,6 +262,7 @@ class ProjectState(BaseModel):
     requirements: list[Requirement] = Field(default_factory=list)
     scenarios: list[Scenario] = Field(default_factory=list)
     questions: list[Question] = Field(default_factory=list)
+    adaptive_suggestions: list[AdaptiveQuestionSuggestion] = Field(default_factory=list)
     responses: list[ResponseRecord] = Field(default_factory=list)
     activities: list[ActivityItem] = Field(default_factory=list)
     revision_proposals: list[RevisionProposal] = Field(default_factory=list)
@@ -262,6 +314,7 @@ class VerifyRequest(BaseModel):
 
 class EffortRequest(BaseModel):
     effort: int = Field(ge=1, le=5)
+    severity: int | None = Field(default=None, ge=1, le=5)
     reason: str = Field(min_length=3, max_length=500)
 
 

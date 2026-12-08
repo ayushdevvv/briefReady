@@ -30,7 +30,8 @@ from .ai import analyse_with_gemini
 from .agent_workflow import run_scope_agent, agent_result_to_project_analysis, extract_client_decisions
 from .auth import normalize_email, hash_password, verify_password, issue_token, verify_token
 from .simulation import build_simulation
-from .state_transitions import record_pending_response, review_client_response, reopen_verified_decision, review_scope_revision
+from .state_transitions import record_pending_response, review_client_response, reopen_verified_decision, review_scope_revision, refresh_scenario_resolution
+from .adaptive import generate_adaptive_suggestions, accept_adaptive_suggestion, dismiss_adaptive_suggestion
 
 Base.metadata.create_all(bind=engine)
 # Safe in-place migration for workspaces created before anonymous guest isolation.
@@ -140,6 +141,8 @@ def read_state(record: ProjectRecord) -> ProjectState:
 
 
 def write_state(db: Session, record: ProjectRecord, state: ProjectState) -> ProjectState:
+    # Persist the current queue's explainable scores with every project mutation.
+    clarification_queue(state)
     state.updated_at = now_iso()
     record.name = state.name
     record.client = state.client
@@ -427,7 +430,7 @@ def record_response(project_id: str, question_id: str, payload: ResponseRequest,
 
 
 @app.post("/api/projects/{project_id}/questions/{question_id}/verify")
-def verify_response(project_id: str, question_id: str, payload: VerifyRequest, db: Session = Depends(get_db)):
+async def verify_response(project_id: str, question_id: str, payload: VerifyRequest, db: Session = Depends(get_db)):
     record = get_record(db, project_id)
     state = read_state(record)
     question = next((item for item in state.questions if item.id == question_id), None)
@@ -439,6 +442,20 @@ def verify_response(project_id: str, question_id: str, payload: VerifyRequest, d
     except ValueError as exc:
         status_code = 409 if "already been reviewed" in str(exc) else 422
         raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    if payload.approved:
+        # One bounded model call per human-reviewed answer. The generator falls
+        # back to deterministic evidence checks if Groq is absent or unavailable.
+        suggestions = await asyncio.to_thread(
+            generate_adaptive_suggestions, state, question, response, payload.selected_answer
+        )
+        if suggestions:
+            state.adaptive_suggestions = suggestions + state.adaptive_suggestions
+            state.adaptive_suggestions = state.adaptive_suggestions[:40]
+            add_activity(
+                state, "Adaptive follow-ups suggested",
+                f"{len(suggestions)} evidence-linked follow-up suggestion(s) are waiting for human acceptance.",
+                "adaptive",
+            )
     return write_state(db, record, state)
 
 
@@ -473,9 +490,9 @@ def update_applicability(project_id: str, question_id: str, payload: Applicabili
         if target_requirement and question.category == "Conflict":
             target_requirement.tags = [tag for tag in target_requirement.tags if tag != "conflict"]
         for scenario in state.scenarios:
-            if question_id in scenario.question_ids:
-                scenario.status = "resolved"
+            if question_id in scenario.question_ids or scenario.id in question.scenario_ids:
                 scenario.residual_risk = f"The linked decision was marked not applicable after human review: {payload.reason.strip()}"
+        refresh_scenario_resolution(state, set(question.scenario_ids) | {s.id for s in state.scenarios if question_id in s.question_ids})
         exclusion_line = f"Not in scope: {question.text} — {payload.reason.strip()}"
         if exclusion_line not in state.brief.exclusions:
             state.brief.exclusions = (state.brief.exclusions + "\n" + exclusion_line).strip()
@@ -506,7 +523,51 @@ def update_effort(project_id: str, question_id: str, payload: EffortRequest, db:
         raise HTTPException(status_code=404, detail="Question not found")
     question.effort = payload.effort
     question.effort_override_reason = payload.reason
-    add_activity(state, "Answer effort adjusted", f"{question.category} effort changed to {payload.effort}/5. Reason recorded.", "question")
+    if payload.severity is not None:
+        question.severity = payload.severity
+        question.severity_override_reason = payload.reason
+    question.human_override = True
+    question.scoring_explanation = (
+        f"Human override applied. Proposed severity {question.severity_proposed}/5; "
+        f"final severity {question.severity}/5. Proposed answer effort {question.effort_proposed}/5; "
+        f"final answer effort {question.effort}/5. Reason: {payload.reason.strip()}"
+    )
+    add_activity(
+        state, "Question scoring overridden",
+        f"{question.category} now uses severity {question.severity}/5 and answer effort {question.effort}/5. Reason recorded.",
+        "question",
+    )
+    return write_state(db, record, state)
+
+
+@app.post("/api/projects/{project_id}/adaptive-suggestions/{suggestion_id}/accept")
+def accept_adaptive_followup(project_id: str, suggestion_id: str, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    suggestion = next((item for item in state.adaptive_suggestions if item.id == suggestion_id), None)
+    if not suggestion:
+        raise HTTPException(status_code=404, detail="Adaptive suggestion not found")
+    try:
+        question = accept_adaptive_suggestion(state, suggestion)
+    except ValueError as exc:
+        status_code = 409 if "already been reviewed" in str(exc) or "already exists" in str(exc) else 422
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
+    add_activity(state, "Adaptive follow-up accepted", f"Added a reviewed follow-up question: {question.text}", "adaptive")
+    return write_state(db, record, state)
+
+
+@app.post("/api/projects/{project_id}/adaptive-suggestions/{suggestion_id}/dismiss")
+def dismiss_adaptive_followup(project_id: str, suggestion_id: str, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    suggestion = next((item for item in state.adaptive_suggestions if item.id == suggestion_id), None)
+    if not suggestion:
+        raise HTTPException(status_code=404, detail="Adaptive suggestion not found")
+    try:
+        dismiss_adaptive_suggestion(suggestion)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    add_activity(state, "Adaptive follow-up dismissed", suggestion.text, "adaptive")
     return write_state(db, record, state)
 
 

@@ -131,3 +131,34 @@ def test_not_applicable_prerequisite_unlocks_downstream_decisions():
     markdown = __import__("app.engine", fromlist=["build_brief_markdown"]).build_brief_markdown(state)
     assert "Product purchasing behaviour" not in markdown.split("## Pending decisions", 1)[1].split("## Open questions", 1)[0]
     assert product.text not in markdown
+
+
+def test_clarification_priority_remains_marginal_severity_coverage_divided_by_effort():
+    from app.schemas import Scenario
+    from app.engine import now_iso
+
+    state = sample_state()
+    first, second = state.questions[:2]
+    first.status = second.status = "open"
+    first.blocker = second.blocker = False
+    first.severity, first.effort = 4, 2
+    second.severity, second.effort = 5, 5
+    s1, s2 = state.scenarios[:2]
+    s1.severity, s2.severity = 4, 5
+    s1.status = s2.status = "active"
+    s1.question_ids = [first.id]
+    s2.question_ids = [second.id]
+    first.scenario_ids = [s1.id]
+    second.scenario_ids = [s2.id]
+    state.scenarios = [s1, s2]
+    state.questions = [first, second]
+
+    queue = clarification_queue(state)
+    ranked = [item for item in queue if item["rank"] is not None]
+
+    assert [item["id"] for item in ranked] == [first.id, second.id]
+    assert ranked[0]["marginal_coverage"] == 4
+    assert ranked[0]["priority"] == 4 / 2
+    assert ranked[1]["marginal_coverage"] == 5
+    assert ranked[1]["priority"] == 5 / 5
+    assert "4 ÷ final answer effort 2 = priority 2.00" in ranked[0]["scoring_explanation"]

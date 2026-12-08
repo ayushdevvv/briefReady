@@ -1,6 +1,8 @@
 """Canonical, deterministic project-state transitions shared by API routes and tests."""
 from __future__ import annotations
 
+import re
+
 from .engine import (
     add_activity,
     create_revision_proposal,
@@ -11,6 +13,78 @@ from .engine import (
     uid,
 )
 from .schemas import ProjectState, Question, Requirement, ResponseRecord, RevisionProposal
+
+
+def _explicitly_excludes_category(answer: str, category: str) -> bool:
+    """Conservative lexical check: only a direct client exclusion deactivates a dependent decision."""
+    text = " ".join((answer or "").lower().split())
+    terms = {
+        "commerce": ("product purchases", "online purchasing", "online purchase", "cart and checkout", "product checkout"),
+        "payments": ("payment", "payments", "payment system", "payment processing"),
+        "booking": ("booking", "appointments", "appointment scheduling", "scheduled appointments"),
+        "operations": ("admin panel", "admin area", "administrator", "admin roles", "permissions"),
+        "design": ("visual design", "brand guide", "branding", "design references"),
+        "timeline": ("deadline", "launch date", "delivery date", "milestone"),
+        "acceptance": ("acceptance criteria", "sign off", "sign-off", "completion checklist"),
+    }.get((category or "").lower(), ())
+    for term in terms:
+        escaped = re.escape(term)
+        patterns = (
+            rf"\b(?:no|not|never|without|exclude|exclude from scope|out of scope|not required|not needed)\b[^.\n]{{0,55}}\b{escaped}\b",
+            rf"\b{escaped}\b[^.\n]{{0,35}}\b(?:not required|not needed|out of scope|will not be included|is excluded)\b",
+        )
+        if any(re.search(pattern, text) for pattern in patterns):
+            return True
+    return False
+
+
+def refresh_scenario_resolution(state: ProjectState, scenario_ids: set[str] | None = None) -> None:
+    """Keep a scenario active while any independently relevant linked decision remains open."""
+    for scenario in state.scenarios:
+        if scenario_ids is not None and scenario.id not in scenario_ids:
+            continue
+        linked = [
+            question for question in state.questions
+            if question.id in scenario.question_ids or scenario.id in question.scenario_ids
+        ]
+        if not linked:
+            continue
+        unresolved = any(
+            question.status not in {"verified", "not_applicable"}
+            or question.applicability != "not_applicable" and question.status in {"open", "responded", "deferred"}
+            for question in linked
+        )
+        scenario.status = "active" if unresolved else "resolved"
+
+
+def _reconcile_dependent_questions(state: ProjectState, source_question: Question, approved_answer: str) -> None:
+    """Resolve only downstream questions directly excluded by the reviewed answer."""
+    for dependent in state.questions:
+        if source_question.id not in dependent.prerequisite_question_ids:
+            continue
+        if dependent.status != "open" or dependent.applicability == "not_applicable":
+            continue
+        if not _explicitly_excludes_category(approved_answer, dependent.category):
+            continue
+        dependent.status = "not_applicable"
+        dependent.applicability = "not_applicable"
+        dependent.verified_at = now_iso()
+        dependent.resolution_note = (
+            f"Automatically marked not applicable after human review of the prerequisite decision: {approved_answer[:500]}"
+        )
+        for scenario in state.scenarios:
+            if dependent.id in scenario.question_ids or scenario.id in dependent.scenario_ids:
+                scenario.residual_risk = (
+                    f"The linked decision was explicitly excluded by a reviewed client answer: {approved_answer[:400]}"
+                )
+        exclusion_line = f"Not in scope: {dependent.text} — {dependent.resolution_note}"
+        if exclusion_line not in state.brief.exclusions:
+            state.brief.exclusions = (state.brief.exclusions + "\n" + exclusion_line).strip()
+        add_activity(
+            state, "Dependent question no longer applicable",
+            f"{dependent.category} was removed from the active queue because the reviewed answer explicitly excluded it.",
+            "applicability",
+        )
 
 
 def record_pending_response(state: ProjectState, question: Question, text: str, selected_answer: str) -> ResponseRecord:
@@ -86,11 +160,16 @@ def review_client_response(
         state.requirements.append(target)
         question.requirement_id = target.id
 
+    related_scenario_ids = {
+        scenario.id for scenario in state.scenarios
+        if question.id in scenario.question_ids or scenario.id in question.scenario_ids
+    }
     for scenario in state.scenarios:
-        if question.id in scenario.question_ids:
-            scenario.status = "resolved"
+        if scenario.id in related_scenario_ids:
             scenario.residual_risk = scenario.residual_risk or "Review remaining implementation detail during delivery planning."
 
+    _reconcile_dependent_questions(state, question, answer)
+    refresh_scenario_resolution(state, related_scenario_ids)
     refresh_brief_evidence(state)
     proposal = create_revision_proposal(state, target, question, answer)
     if previous_answer and previous_answer != answer:

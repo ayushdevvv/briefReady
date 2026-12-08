@@ -51,9 +51,20 @@ export interface Question {
   unlocks_question_ids: string[]
   scenario_ids: string[]
   severity: number
+  severity_proposed: number
   effort: number
   effort_proposed: number
+  model_confidence: number
+  scoring_explanation: string
+  evidence_source: 'request' | 'client_response' | 'none'
+  evidence_quote: string
+  evidence_response_id: string | null
+  adaptive_suggestion_id: string | null
+  adaptive_reason: string
+  human_override: boolean
+  severity_override_reason: string
   effort_override_reason: string
+  adaptive_depth: number
   status: QuestionStatus
   response_text: string
   selected_answer: string
@@ -71,6 +82,32 @@ export interface QueueQuestion extends Question {
   coverage_count: number
   explanation: string
   prerequisites_met: boolean
+}
+
+export interface AdaptiveQuestionSuggestion {
+  id: string
+  source_question_id: string
+  requirement_id: string
+  text: string
+  context: string
+  category: string
+  blocker: boolean
+  proposed_severity: number
+  proposed_effort: number
+  model_confidence: number
+  scoring_explanation: string
+  evidence_source: 'request' | 'client_response'
+  evidence_quote: string
+  evidence_response_id: string | null
+  approved_answer: string
+  scenario_ids: string[]
+  prerequisite_question_ids: string[]
+  reason: string
+  depth: number
+  status: 'pending' | 'accepted' | 'dismissed'
+  accepted_question_id: string | null
+  created_at: string
+  reviewed_at: string | null
 }
 
 export interface ResponseRecord {
@@ -147,6 +184,7 @@ export interface ProjectState {
   requirements: Requirement[]
   scenarios: Scenario[]
   questions: Question[]
+  adaptive_suggestions: AdaptiveQuestionSuggestion[]
   responses: ResponseRecord[]
   activities: ActivityItem[]
   revision_proposals: RevisionProposal[]
