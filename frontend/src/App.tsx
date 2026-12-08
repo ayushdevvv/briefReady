@@ -5,7 +5,7 @@ import {
   CheckCircle2, ChevronDown, ChevronRight, CircleHelp, ClipboardCheck, ClipboardCopy,
   Clock3, Command, Copy, Download, ExternalLink, FileCheck2, FileClock, FileQuestion, FileText,
   Filter, GitBranch, GitCommitHorizontal, GitCompareArrows, Info, Layers3, Lightbulb,
-  ListChecks, LockKeyhole, MoreHorizontal, Network, PanelLeftClose, Plus, RefreshCw,
+  ListChecks, LockKeyhole, Menu, MoreHorizontal, Network, PanelLeftClose, Plus, RefreshCw,
   RotateCcw, Search, Send, Settings2, ShieldAlert, ShieldCheck, SlidersHorizontal,
   Sparkles, Target, Trash2, UserRound, Users, WandSparkles, X, Zap, MessageSquare,
   type LucideIcon,
