@@ -1,138 +1,208 @@
 # BriefReady
 
-BriefReady is an evidence-locked scope intelligence workspace for freelancers and small delivery teams. It converts a raw client request into traceable requirements, counterfactual failure paths, a dependency-aware clarification plan, separate estimate and development readiness gates, and a reviewable project brief.
+Turns a client request into reviewed project scope: requirements, risks, what-if paths, client clarifications and a brief.
 
-## Product workflow
+## How it works
 
-1. **Analyse** — parse atomic requirements and decisions; map exact phrases back to the original request; classify findings as Confirmed, Unclear or Missing.
-2. **Simulate** — compare alternative interpretations, inspect hypothetical failure chains, and explore affected deliverables through an interactive Three.js scene. Simulation paths are hypotheses, not project facts.
-3. **Clarify** — put mandatory blockers first, apply prerequisites, rank eligible questions using marginal weighted scenario coverage divided by answer effort, and preview answers before recording them.
-4. **Validate** — keep Source-confirmed, Client-verified, AI-proposed and Unresolved evidence separate. Calculate Estimate and Development Readiness independently.
-5. **Finalise** — edit the narrative brief, maintain a deliverables checklist, approve proposed scope repairs, check consistency, retain versions and export Markdown.
+1. Paste the client's request in **Analyse**.
+2. Review the findings, risks and what-if paths.
+3. Ask the client the open questions.
+4. Record each reply and approve it.
+5. Check readiness, then export the brief.
 
-## Agent Studio
+One rule runs through the app: a suggestion, simulation or AI output never becomes confirmed scope by itself. Confirmed scope comes only from wording in the original request or a client response that you approved.
 
-The optional agent uses **LangGraph** to orchestrate the following graph:
+## Features
 
-`Plan → optional Tavily research → GPT-OSS analysis → deterministic evidence validation → human review package`
+### Overview
+The project dashboard. It shows counts of requirements, open decisions, active risks and verified answers, a requirement breakdown, a chart of active risks by severity (1 to 5), the next decisions needing an answer, estimate and development readiness, and recent activity. Before analysis it points you to Analyse.
 
-- Provider: Groq API.
-- Default model: `openai/gpt-oss-120b`.
-- Output: schema-constrained JSON, validated and converted into BriefReady's requirement, scenario and decision models.
-- Optional research: Tavily Python SDK, with a maximum of three planned queries and nine retained result snippets per run.
-- Research is external context. It never acts as evidence that the client requested a feature.
-- Tavily failures degrade gracefully and do not stop the main analysis.
-- The agent creates a review package. It does not automatically approve or write speculative suggestions into confirmed scope.
+### Analyse
+Paste the request, save it as a draft, or start from the built-in sample text. Analysis produces:
 
-The same LangGraph workflow is used for initial project analysis when `GROQ_API_KEY` is set. Without it, BriefReady falls back to Gemini when configured, and then to the deterministic rules engine.
+- **Requirements**, separated into clearly stated, needing a decision and missing. Stated items link to the exact phrase in the request.
+- **Risk scenarios**, each with two possible readings, a failure chain, a consequence, a severity and remaining risk.
+- **Clarification questions**, linked to requirements and scenarios. Some are marked as blockers.
 
-## Guest sessions and data boundary
+You can edit a requirement's title or analyst note. Doing so removes its source confirmation until it is reviewed again. The first analysis also saves a version snapshot.
 
-There is no login screen or account system. The browser creates a random UUID and stores it in local storage. API requests send it in `X-Guest-ID`; project reads and writes are scoped to that guest ID. This avoids placing all visitors in one shared workspace, but it is **not equivalent to authenticated identity or enterprise tenant security**. Anyone who obtains a guest ID can act as that guest. Clearing browser storage loses access to the corresponding workspace because there is no account recovery.
+**Which analysis engine runs**
 
-Use this guest mode for a private demo or controlled pilot. Before a public multi-tenant SaaS launch, add proper authentication, account recovery, authorization, abuse controls, and tenant-level audit and retention policies.
+| Configuration | Engine |
+|---|---|
+| `GROQ_API_KEY` set | LangGraph agent on Groq, with public research if `TAVILY_API_KEY` is also set |
+| No Groq key, `GEMINI_API_KEY` set | Gemini, with suggestions checked against exact source phrases |
+| Neither key | Built-in rules covering areas such as payments, booking, e-commerce, design wording, admin access, timeline, conflicting statements and acceptance criteria |
+
+If the AI call fails, the built-in rules are used and the project records a note saying so.
+
+### What-if simulation
+Pick a risk case, choose path A or path B, and optionally type your own answer or assumption. The result shows:
+
+- An indicative planning effort range in hours.
+- Deliverables that could be added, removed or affected.
+- Connected decisions, including prerequisites and follow-on decisions.
+- Risk exposure before and after, in severity points (not probability).
+- The residual risk that remains.
+
+The numbers come from a simple rule-based planning model. They are **not a quote or a deadline**. Runs are saved for reference and never change the project's scope or readiness.
+
+**3D map:** shows the original request branching into both readings, with linked requirements, decisions, deliverables and risks. Drag to rotate, scroll to zoom, click a node for details, double-click to reset. A button switches to a 2D map, which also appears automatically if 3D graphics are unavailable.
+
+### Pre-mortem lab
+Asks "how could this project miss expectations?". Each scenario shows what was said, the possible assumption, the potential impact, what stays at risk, both readings and the linked question. The request text is highlighted to show the evidence. You can mark a scenario **not relevant** to remove it from risk ranking, and restore it later.
+
+### Clarifications
+**Queue order.** Blocker questions come first, by severity. The rest are ranked by `severity of newly covered risks ÷ answer effort`, so each risk counts once. Questions waiting on a prerequisite are held back. You can override the effort score (1 to 5).
+
+**Answering.** Record the client's response, then approve or reject it. Only approval verifies the decision. A verified decision can be reopened.
+
+**Not applicable.** Mark a question as not applicable with a reason. The reason is added to the brief's exclusions.
+
+**Preview.** Try a hypothetical answer to see its likely effect without saving it as evidence.
+
+**Adaptive follow-ups.** After you approve an answer, the app may suggest new questions. They stay as suggestions until you accept or dismiss them.
+
+The page also has a decision graph (requirements, decisions, prerequisites and risks) and a resolution history.
+
+### Client messages
+**Outgoing:** builds an editable message from up to 20 open questions. The app does not send it, so copy it into your email or chat.
+
+**Incoming:** paste the client's reply. With a Groq key, the app suggests which questions it answers, with a confidence score. Each match waits for your approval. Without a Groq key, the reply is saved for manual review.
+
+### Scope & brief
+- **Readiness:** estimate readiness and development readiness are judged separately as ready, needs decision or blocked, with reasons. Conflicting evidence blocks both.
+- **Consistency checks:** test that the scope record holds together. They do not test software.
+- **Brief editor:** edit the brief, preview it, save it and export it as Markdown. Only source-confirmed or client-verified requirements enter confirmed scope.
+- **Revisions:** when a verified decision affects the scope, a change proposal appears for you to approve or dismiss.
+- **Versions:** saved snapshots you can inspect. Older versions are not restored automatically.
+
+### Research arena
+**Deeper review:** describe what to investigate and optionally include public reference research. The agent plans, researches, analyses, validates and compiles suggested risks, next steps and references. Mark a result reviewed or dismiss it. It does not change the brief. This needs `GROQ_API_KEY`, and web research also needs `TAVILY_API_KEY`.
+
+**What to research next:** lists your highest risks, open decisions and requirements to check. It works without any API key. Click an item to put it into the review box.
+
+### Settings
+View project details, reset the analysis (keeps the original request) or permanently delete the project and its history.
+
+## Accounts, privacy and limits
+- **Guest workspace:** no sign-up needed. Projects are tied to an ID kept in your browser.
+- **Optional account:** register with email and password to use projects across devices. Current guest projects move to the account.
+- **Retention:** projects not updated within `RETENTION_DAYS` (default 30) are deleted when the API server starts. This applies to account projects too, so export anything you need to keep.
+- **AI limit:** `AGENT_MAX_RUNS_PER_HOUR` (default 12) caps Groq analyses and reviews.
+- **Sign-in limit:** 12 account attempts per 15 minutes from one address.
+- **AI providers:** with an AI key set, request text is sent to that provider. Check you have permission before pasting confidential material.
 
 ## Stack
+- `frontend/`: React, TypeScript, Vite, Three.js (deployed on Vercel)
+- `backend/`: FastAPI, SQLAlchemy, LangGraph (deployed on Render). SQLite locally, PostgreSQL in production
 
-- Frontend: React 18, Vite, TypeScript, React Flow, Three.js, Lucide.
-- API: Python 3.12, FastAPI, Pydantic, SQLAlchemy, NetworkX.
-- Agent: LangGraph, Groq SDK, `openai/gpt-oss-120b`, Tavily Python SDK.
-- Persistence: SQLite for local development; PostgreSQL via `psycopg` for Render and Docker Compose.
-- Deployment: Vercel frontend, Render FastAPI service and managed PostgreSQL.
+## Run locally
+Backend (Python 3.12):
 
-## Local development on Windows
+    cd backend
+    python -m venv .venv
+    .venv\Scripts\activate        # macOS/Linux: source .venv/bin/activate
+    pip install -r requirements.txt
+    copy .env.example .env          # macOS/Linux: cp
+    uvicorn app.main:app --reload --port 8000
 
-### Backend
+Frontend (second terminal):
 
-```powershell
-cd backend
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-Copy-Item .env.example .env
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
-```
+    cd frontend
+    npm ci
+    copy .env.example .env          # macOS/Linux: cp
+    npm run dev
 
-The API is available at `http://127.0.0.1:8000/api`. OpenAPI docs are at `http://127.0.0.1:8000/docs`.
-
-### Frontend
-
-```powershell
-cd frontend
-Copy-Item .env.example .env
-npm install
-npm run dev
-```
-
-Open `http://localhost:5173`.
-
-### Optional local providers
-
-Set the following in `backend/.env`:
-
-```dotenv
-GROQ_API_KEY=your_groq_key
-GROQ_MODEL=openai/gpt-oss-120b
-TAVILY_API_KEY=your_tavily_key
-```
-
-Provider keys are read by the API only. **Do not place provider keys in `frontend/.env`, `VITE_*` variables, browser storage, or committed files.** `VITE_API_URL` is only the public API base URL, for example `http://localhost:8000/api`.
-
-### Docker Compose
-
-Copy root `.env.example` to `.env`, replace `POSTGRES_PASSWORD`, and optionally add Groq and Tavily keys. Then run:
-
-```bash
-docker compose up --build
-```
-
-Open `http://localhost:8080`. The Compose stack includes a local PostgreSQL service with a health check, the FastAPI service and the Nginx-hosted frontend.
+Open http://localhost:5173.
 
 ## Environment variables
+Backend:
 
-| Variable | Service | Purpose |
-|---|---|---|
-| `DATABASE_URL` | Render API / backend | PostgreSQL connection URL in production; SQLite can be used locally. |
-| `GROQ_API_KEY` | Backend only | Groq API credential. |
-| `GROQ_MODEL` | Backend only | Defaults to `openai/gpt-oss-120b`. |
-| `TAVILY_API_KEY` | Backend only | Optional Tavily search credential. |
-| `GEMINI_API_KEY` | Backend only | Optional fallback provider. |
-| `GEMINI_MODEL` | Backend only | Gemini model name if using the fallback. |
-| `ALLOWED_ORIGINS` | Backend only | Comma-separated exact browser origins; no wildcard in production. |
-| `RETENTION_DAYS` | Backend only | Inactivity retention window; defaults to 30 days. |
-| `AGENT_MAX_RUNS_PER_HOUR` | Backend only | Per guest and IP in-process agent run throttle. |
-| `VITE_API_URL` | Vercel frontend | Public API URL ending in `/api`. Never a secret. |
+| Name | Purpose |
+|---|---|
+| `DATABASE_URL` | Database connection |
+| `ALLOWED_ORIGINS` | Exact frontend origins, comma-separated, no path or trailing slash |
+| `AUTH_SECRET` | Long random value for account sessions: `python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| `GROQ_API_KEY`, `GROQ_MODEL` | AI analysis, reply matching and Research arena reviews |
+| `TAVILY_API_KEY` | Optional public reference research |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Used for analysis only when no Groq key is set |
+| `ACCOUNT_SESSION_DAYS`, `RETENTION_DAYS`, `AGENT_MAX_RUNS_PER_HOUR` | Limits |
 
-## Deployment
+Frontend: `VITE_API_URL`, for example `https://your-api.onrender.com/api`. Never put secrets in `VITE_*` variables.
 
-See [DEPLOYMENT.md](./DEPLOYMENT.md) for the exact Vercel and Render dashboard settings. `render.yaml` defines a Render web service and a managed PostgreSQL database in Singapore. Provider secrets are deliberately marked `sync: false` and must be entered in Render's environment settings.
+## Deploy
+Push to GitHub first.
 
-Deploy the Render service and database first, set `ALLOWED_ORIGINS` to the exact Vercel production origin, then deploy the frontend with `VITE_API_URL` set to the Render API URL plus `/api`.
+**Render (API):** create a PostgreSQL database and a Python web service with root directory `backend`, build `pip install -r requirements.txt`, start `uvicorn app.main:app --host 0.0.0.0 --port $PORT`, health check `/api/health`, then add the variables above.
 
-## Operational notes
+**Vercel (site):** root directory `frontend`, build `npm run build`, output `dist`, set `VITE_API_URL`, redeploy. `vercel.json` already handles the route rewrite.
 
-- The API binds to `0.0.0.0:$PORT` on Render.
-- The current rate limiter is an in-process sliding window. Keep one API instance unless you replace it with shared Redis-backed rate limiting; the in-memory counters reset on restart and are not coordinated across replicas.
-- Use a managed Postgres backup policy and check provider and database retention requirements before storing confidential client work.
-- The default retention cleanup runs during API startup. It removes expired project rows; it is not a substitute for a formal data lifecycle, backup expiry or deletion-verification process.
-- The product does not contain client-facing approval links, messaging integrations, payment processing or a full estimate engine.
-- Scope readiness checks validate the project brief and evidence state; they do not test the software being built.
+To use a Render Blueprint, save this as `render.yaml` in the repository root (check plans and cost first):
 
-## Validation
+```yaml
+databases:
+  - name: briefready-db
+    databaseName: briefready
+    user: briefready
+    plan: 0.5c-1g
+    region: singapore
+    diskSizeGB: 15
 
-Backend unit tests:
-
-```powershell
-cd backend
-python -m pytest -q
+services:
+  - type: web
+    name: briefready-api
+    runtime: python
+    rootDir: backend
+    region: singapore
+    plan: 1c-2g
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: briefready-db
+          property: connectionString
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: AUTH_SECRET
+        sync: false
+      - key: ACCOUNT_SESSION_DAYS
+        value: "30"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: ALLOWED_ORIGINS
+        sync: false
+      - key: RETENTION_DAYS
+        value: "30"
+      - key: AGENT_MAX_RUNS_PER_HOUR
+        value: "12"
 ```
 
-Frontend production build:
+## Check after deploying
+Open `/api/health`, then create a project, analyse it, and move between all pages.
 
-```powershell
-cd frontend
-npm install
-npm run build
-```
+## Troubleshooting
+- CORS error: set `ALLOWED_ORIGINS` to the exact Vercel address and redeploy the API.
+- Research review returns 503: `GROQ_API_KEY` is missing.
+- Blank 3D map: use the "Blank? Show 2D" button.
 
-The source package includes all frontend and backend dependencies in their lock/config files, but does not bundle `node_modules`, a database or API secrets.
+## Tests and evaluation
+    cd backend && python -m pytest -q tests
+    cd frontend && npm run build && npm run test:simulation
+
+Evaluation needs at least 50 anonymised, permitted requests labelled by two reviewers (none are shipped). Rows follow `evaluation/annotation.schema.json`; save them as `evaluation/datasets/requests.jsonl` and do not commit confidential text. Keep at least 35 for development and 15 as a locked holdout. From `backend/`:
+
+    python evaluation/prepare_holdout.py evaluation/datasets/requests.jsonl --output evaluation_artifacts
+    python evaluation/run_holdout.py --api https://your-api.onrender.com/api --holdout evaluation_artifacts/holdout.locked.jsonl --manifest evaluation_artifacts/holdout.manifest.json --output evaluation_artifacts/briefready_predictions.jsonl
+    python evaluation/evaluate_predictions.py --gold evaluation_artifacts/holdout.locked.jsonl --predictions evaluation_artifacts/briefready_predictions.jsonl --output evaluation_artifacts/briefready_metrics.json
+
+Freeze model, prompts and thresholds before the holdout run, and retire a holdout once it informs a change.
