@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import ReactFlow, { Background, Controls, MiniMap, type Edge, type Node } from '@xyflow/react'
+import { ReactFlow, Background, Controls, MiniMap, type Edge, type Node } from '@xyflow/react'
 import {
   Activity, AlertCircle, AlertTriangle, ArrowDownRight, ArrowRight, ArrowUpRight, Bot,
   BadgeCheck, BookOpen, Boxes, BriefcaseBusiness, CalendarClock, Check, CheckCheck,
@@ -8,7 +8,8 @@ import {
   Filter, GitBranch, GitCommitHorizontal, GitCompareArrows, Info, Layers3, Lightbulb,
   ListChecks, LockKeyhole, MoreHorizontal, Network, PanelLeftClose, Plus, RefreshCw,
   RotateCcw, Search, Send, Settings2, ShieldAlert, ShieldCheck, SlidersHorizontal,
-  Sparkles, Target, Trash2, UserRound, Users, WandSparkles, X, Zap,
+  Sparkles, Target, Trash2, UserRound, Users, WandSparkles, X, Zap, MessageSquare,
+  type LucideIcon,
 } from 'lucide-react'
 import { api } from './api'
 import ScopeSimulationVisual from './ScopeSimulationVisual'
@@ -21,19 +22,16 @@ import type {
 type Page = 'workspace' | 'requirements' | 'premortem' | 'agent' | 'clarification' | 'assurance' | 'settings'
 type Persona = 'Freelancer' | 'Agency' | 'Project lead' | 'Client'
 
-const navItems: { id: Page; label: string; icon: typeof BriefcaseBusiness; section?: string; hint?: string }[] = [
+const navItems: { id: Page; label: string; icon: LucideIcon; section?: string; hint?: string }[] = [
   { id: 'workspace', label: 'Project workspace', icon: BriefcaseBusiness, section: 'Workspace' },
   { id: 'requirements', label: 'Requirement intelligence', icon: FileCheck2, section: 'Project tools' },
   { id: 'premortem', label: 'AI pre mortem lab', icon: ShieldAlert, hint: 'Flagship' },
   { id: 'agent', label: 'Agent studio', icon: Bot, hint: 'LangGraph' },
-  { id: 'clarification', label: 'Clarification centre', icon: MessageSquareIcon },
+  { id: 'clarification', label: 'Clarification centre', icon: MessageSquare },
   { id: 'assurance', label: 'Scope assurance', icon: ClipboardCheck },
   { id: 'settings', label: 'Settings', icon: Settings2, section: 'Workspace' },
 ]
 
-function MessageSquareIcon(props: React.ComponentProps<typeof Activity>) {
-  return <FileQuestion {...props} />
-}
 
 function cn(...parts: Array<string | false | undefined | null>) {
   return parts.filter(Boolean).join(' ')
@@ -61,14 +59,14 @@ function StatusPill({ status, compact = false }: { status: string; compact?: boo
   return <span className={cn('status-pill', `status-${key}` , compact && 'status-compact')}>{labelMap[key] || status.replaceAll('_', ' ')}</span>
 }
 
-function Button({ children, variant = 'primary', size = 'md', onClick, disabled, icon: Icon, className = '', type = 'button' }: {
+function Button({ children, variant = 'primary', size = 'md', onClick, disabled, icon: Icon, className = '', type = 'button', block = false }: {
   children: React.ReactNode; variant?: 'primary' | 'secondary' | 'ghost' | 'danger' | 'soft'; size?: 'sm' | 'md';
-  onClick?: () => void; disabled?: boolean; icon?: typeof Plus; className?: string; type?: 'button' | 'submit'
+  onClick?: () => void; disabled?: boolean; icon?: LucideIcon; className?: string; type?: 'button' | 'submit'; block?: boolean
 }) {
-  return <button type={type} disabled={disabled} className={cn('button', `button-${variant}`, `button-${size}`, className)} onClick={onClick}>{Icon && <Icon size={15} strokeWidth={2} />}{children}</button>
+  return <button type={type} disabled={disabled} className={cn('button', `button-${variant}`, `button-${size}`, block && 'block', className)} onClick={onClick}>{Icon && <Icon size={15} strokeWidth={2} />}{children}</button>
 }
 
-function IconButton({ icon: Icon, label, onClick, disabled }: { icon: typeof X; label: string; onClick?: () => void; disabled?: boolean }) {
+function IconButton({ icon: Icon, label, onClick, disabled }: { icon: LucideIcon; label: string; onClick?: () => void; disabled?: boolean }) {
   return <button type="button" className="icon-button" aria-label={label} title={label} onClick={onClick} disabled={disabled}><Icon size={16} /></button>
 }
 
@@ -80,7 +78,7 @@ function SectionHeading({ eyebrow, title, description, action }: { eyebrow?: str
   return <div className="section-heading"><div>{eyebrow && <div className="eyebrow">{eyebrow}</div>}<h1>{title}</h1>{description && <p>{description}</p>}</div>{action && <div className="section-heading-action">{action}</div>}</div>
 }
 
-function EmptyState({ icon: Icon, title, detail, action }: { icon: typeof FileText; title: string; detail: string; action?: React.ReactNode }) {
+function EmptyState({ icon: Icon, title, detail, action }: { icon: LucideIcon; title: string; detail: string; action?: React.ReactNode }) {
   return <div className="empty-state"><div className="empty-icon"><Icon size={22} /></div><h3>{title}</h3><p>{detail}</p>{action}</div>
 }
 
@@ -97,12 +95,12 @@ function Toast({ message, kind, onClose }: { message: string; kind: 'success' | 
   return <div className={cn('toast', `toast-${kind}`)}><span>{kind === 'success' ? <CheckCircle2 size={17} /> : kind === 'error' ? <AlertCircle size={17} /> : <Info size={17} />}</span><p>{message}</p><button onClick={onClose} aria-label="Dismiss"><X size={15} /></button></div>
 }
 
-function GateCard({ title, gate, icon: Icon }: { title: string; gate: GateStatus; icon: typeof Target }) {
+function GateCard({ title, gate, icon: Icon }: { title: string; gate: GateStatus; icon: LucideIcon }) {
   const progress = gate.total_criteria > 0 ? Math.min(100, (gate.ready_count / gate.total_criteria) * 100) : gate.status === 'ready' ? 100 : 0
   return <div className="gate-card"><div className="gate-top"><div className="gate-icon"><Icon size={17} /></div><StatusPill status={gate.status} /></div><div className="gate-title">{title}</div><div className="gate-progress"><span style={{ width: `${progress}%` }} /></div><div className="gate-meta">{gate.ready_count} of {gate.total_criteria} criteria supported</div>{gate.reasons.length > 0 && <div className="gate-reasons">{gate.reasons.slice(0, 2).map((reason, index) => <div key={index}><span />{reason}</div>)}</div>}</div>
 }
 
-function Metric({ label, value, note, icon: Icon, tone = 'default' }: { label: string; value: string | number; note: string; icon: typeof Target; tone?: string }) {
+function Metric({ label, value, note, icon: Icon, tone = 'default' }: { label: string; value: string | number; note: string; icon: LucideIcon; tone?: string }) {
   return <div className="metric-card"><div className={cn('metric-icon', `metric-${tone}`)}><Icon size={17} /></div><div className="metric-value">{value}</div><div className="metric-label">{label}</div><div className="metric-note">{note}</div></div>
 }
 
