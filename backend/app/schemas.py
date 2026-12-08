@@ -136,12 +136,66 @@ class AgentRunRecord(BaseModel):
     sources: list[dict[str, Any]] = Field(default_factory=list)
     stages: list[dict[str, Any]] = Field(default_factory=list)
     research_used: bool = False
+    review_status: Literal["pending", "reviewed", "dismissed"] = "pending"
+    review_note: str = ""
+    reviewed_at: str | None = None
     created_at: str
 
 
 class AgentRunRequest(BaseModel):
     task: str = Field(min_length=3, max_length=3000)
     use_research: bool = True
+
+
+class AgentRunReviewRequest(BaseModel):
+    status: Literal["reviewed", "dismissed"]
+    note: str = Field(default="", max_length=2000)
+
+
+class AuthRequest(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    password: str = Field(min_length=10, max_length=256)
+    display_name: str = Field(default="", max_length=100)
+    guest_id: str = Field(min_length=36, max_length=36)
+
+
+class SimulationRequest(BaseModel):
+    scenario_id: str
+    path: Literal["a", "b"] = "a"
+    answer: str = Field(default="", max_length=2000)
+
+
+class ClientMessageDraftRequest(BaseModel):
+    introduction: str = Field(default="", max_length=1200)
+    include_deferred: bool = True
+
+
+class ClientResponseImportRequest(BaseModel):
+    message: str = Field(min_length=5, max_length=12000)
+
+
+class CommunicationUpdateRequest(BaseModel):
+    content: str = Field(min_length=5, max_length=12000)
+
+
+class CommunicationRecord(BaseModel):
+    id: str
+    kind: Literal["outgoing_draft", "incoming_response"]
+    content: str
+    status: Literal["draft", "received", "processed"] = "draft"
+    extracted_decisions: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: str
+
+
+class SimulationRecord(BaseModel):
+    id: str
+    scenario_id: str
+    path: Literal["a", "b"]
+    answer: str = ""
+    label: str
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    changes: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
 
 
 class ProjectState(BaseModel):
@@ -163,6 +217,8 @@ class ProjectState(BaseModel):
     brief: BriefSection = Field(default_factory=BriefSection)
     versions: list[VersionRecord] = Field(default_factory=list)
     agent_runs: list[AgentRunRecord] = Field(default_factory=list)
+    communications: list[CommunicationRecord] = Field(default_factory=list)
+    simulations: list[SimulationRecord] = Field(default_factory=list)
     created_at: str
     updated_at: str
     revision: int = 1

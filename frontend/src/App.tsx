@@ -8,19 +8,21 @@ import {
   ListChecks, LockKeyhole, Menu, MoreHorizontal, Network, PanelLeftClose, Plus, RefreshCw,
   RotateCcw, Search, Send, Settings2, ShieldAlert, ShieldCheck, SlidersHorizontal,
   Sparkles, Target, Trash2, UserRound, Users, WandSparkles, X, Zap, MessageSquare,
+  Mail, LogIn, UserPlus, LogOut, Globe2, ClipboardList,
   type LucideIcon,
 } from 'lucide-react'
-import { api } from './api'
+import { api, getAuthToken, setAuthToken } from './api'
 import ScopeSimulationVisual from './ScopeSimulationVisual'
 import Landing from './Landing'
 import { CenterToast, LoadingSpinner } from './Feedback'
 import type {
   ActivityItem, BriefSection, GateStatus, ProjectListItem, ProjectState, QueueQuestion,
   Requirement, ReadinessData, ResponseRecord, Scenario, VersionRecord,
+  ExtractedDecision, SimulationRecord,
 } from './types'
 
 
-type Page = 'overview' | 'analyse' | 'whatif' | 'premortem' | 'clarification' | 'assurance' | 'settings'
+type Page = 'overview' | 'analyse' | 'whatif' | 'premortem' | 'clarification' | 'communication' | 'review' | 'assurance' | 'settings'
 
 const navItems: { id: Page; label: string; icon: LucideIcon; section?: string }[] = [
   { id: 'overview', label: 'Overview', icon: BriefcaseBusiness, section: 'Workspace' },
@@ -28,6 +30,8 @@ const navItems: { id: Page; label: string; icon: LucideIcon; section?: string }[
   { id: 'whatif', label: 'What-if simulation', icon: GitCompareArrows },
   { id: 'premortem', label: 'Pre-mortem lab', icon: ShieldAlert },
   { id: 'clarification', label: 'Clarifications', icon: MessageSquare },
+  { id: 'communication', label: 'Client messages', icon: Mail },
+  { id: 'review', label: 'Deeper review', icon: Sparkles },
   { id: 'assurance', label: 'Scope & brief', icon: ClipboardCheck },
   { id: 'settings', label: 'Settings', icon: Settings2, section: 'Workspace' },
 ]
@@ -320,31 +324,144 @@ function PremortemPage({ project, onReviewScenario }: { project: ProjectState; o
   </div>
 }
 
-function WhatIfPage({ project, onPreview }: { project: ProjectState; onPreview: (questionId: string, answer: string) => Promise<any> }) {
+function WhatIfPage({ project, onSimulate }: { project: ProjectState; onSimulate: (scenarioId: string, path: 'a' | 'b', answer: string) => Promise<any> }) {
   const [selectedScenarioId, setSelectedScenarioId] = useState(project.scenarios[0]?.id || null)
-  const [selectedQuestionId, setSelectedQuestionId] = useState(project.questions[0]?.id || '')
-  const [selectedPath, setSelectedPath] = useState<'a'|'b'>('a')
+  const [selectedPath, setSelectedPath] = useState<'a' | 'b'>('a')
   const [answer, setAnswer] = useState('')
-  const [preview, setPreview] = useState<any>(null)
-  const [loadingPreview, setLoadingPreview] = useState(false)
-  const selectedScenario = project.scenarios.find((item)=>item.id===selectedScenarioId) || project.scenarios[0]
-  const activeQuestion = project.questions.find((item)=>item.id===selectedQuestionId) || project.questions[0]
-  useEffect(()=>{if(!project.scenarios.some((item)=>item.id===selectedScenarioId))setSelectedScenarioId(project.scenarios[0]?.id||null)},[project.scenarios,selectedScenarioId])
-  useEffect(()=>{if(!project.questions.some((item)=>item.id===selectedQuestionId))setSelectedQuestionId(project.questions[0]?.id||'')},[project.questions,selectedQuestionId])
-  const runPreview=async()=>{if(!selectedQuestionId||!answer.trim())return;setLoadingPreview(true);try{setPreview(await onPreview(selectedQuestionId,answer.trim()))}finally{setLoadingPreview(false)}}
-  if(!project.analysed)return <div className="page-content"><SectionHeading title="What-if simulation" description="Try alternative decisions and preview how the project could change."/><EmptyState icon={GitCompareArrows} title="Analyse a request first" detail="Simulations will use the findings from your current project."/></div>
+  const [simulation, setSimulation] = useState<SimulationRecord | null>(null)
+  const [assumptions, setAssumptions] = useState<string[]>([])
+  const [running, setRunning] = useState(false)
+  const selectedScenario = project.scenarios.find((item) => item.id === selectedScenarioId) || project.scenarios[0]
+  useEffect(() => { if (!project.scenarios.some((item) => item.id === selectedScenarioId)) setSelectedScenarioId(project.scenarios[0]?.id || null) }, [project.scenarios, selectedScenarioId])
+  const runSimulation = async () => {
+    if (!selectedScenario) return
+    setRunning(true)
+    try {
+      const result = await onSimulate(selectedScenario.id, selectedPath, answer.trim())
+      if (result?.simulation) {
+        setSimulation(result.simulation)
+        setAssumptions(result.assumptions || [])
+      }
+    } finally { setRunning(false) }
+  }
+  if (!project.analysed) return <div className="page-content"><SectionHeading title="What-if simulation" description="Explore alternative decisions using the current project's findings."/><EmptyState icon={GitCompareArrows} title="Analyse a request first" detail="Simulations will be based on this project's actual requirements and decisions."/></div>
   return <div className="page-content whatif-page">
-    <SectionHeading eyebrow="WHAT-IF SIMULATION" title="Try another possibility" description="Explore different answers and see how deliverables, dependencies and risks could change. Nothing here changes your saved scope." action={<span className="sandbox-tag">Preview only</span>}/>
-    {project.scenarios.length>0 && <div className="whatif-scenario-picks">{project.scenarios.slice(0,6).map((scenario,index)=><button key={scenario.id} className={selectedScenario?.id===scenario.id?'selected':''} onClick={()=>{setSelectedScenarioId(scenario.id);setSelectedPath('a');setPreview(null)}}><span>CASE {String(index+1).padStart(2,'0')}</span><strong>{scenario.title}</strong><small>Impact {scenario.severity}/5</small></button>)}</div>}
-    {selectedScenario ? <Card className="visual-simulation-card whatif-visual-card" padding="lg"><div className="visual-simulation-heading"><div><div className="eyebrow">EXPLORE A SCOPE SPLIT</div><h2>{selectedScenario.title}</h2><p>Choose a possible interpretation to see how the work could differ.</p></div><div className="visual-path-switch"><button className={selectedPath==='a'?'active':''} onClick={()=>{setSelectedPath('a');setPreview(null)}}>Possible path A</button><button className={selectedPath==='b'?'active':''} onClick={()=>{setSelectedPath('b');setPreview(null)}}>Possible path B</button></div></div><ScopeSimulationVisual scenario={selectedScenario} selectedPath={selectedPath} previewActive={Boolean(preview)}/><div className="whatif-outcome-cards"><div className="whatif-outcome-card outcome-a"><span>{selectedPath==='a'?'SELECTED PATH':'ALTERNATIVE PATH'}</span><h3>{selectedScenario.alternative_a.split('.')[0]||'Option A'}</h3><p>{selectedScenario.alternative_a}</p><small>Potentially affects {selectedScenario.requirement_ids.length} requirements</small></div><div className="whatif-outcome-card outcome-b"><span>{selectedPath==='b'?'SELECTED PATH':'ALTERNATIVE PATH'}</span><h3>{selectedScenario.alternative_b.split('.')[0]||'Option B'}</h3><p>{selectedScenario.alternative_b}</p><small>Potential consequence: {selectedScenario.consequence}</small></div></div></Card> : <EmptyState icon={GitCompareArrows} title="No scenarios to compare" detail="There are no alternative scope paths for this analysis."/>}
-    <Card className="whatif-workbench" padding="lg"><div className="card-heading"><div><div className="eyebrow">TRY A DIFFERENT ANSWER</div><h2>What changes if the client says something else?</h2><p>Choose an open decision, enter a possible answer and preview the downstream effect.</p></div><span className="sandbox-tag">Does not save changes</span></div>
-      {project.questions.length ? <div className="whatif-controls"><div className="form-field"><label>Decision to explore</label><select className="text-input" value={selectedQuestionId} onChange={(event)=>{setSelectedQuestionId(event.target.value);setPreview(null)}}>{project.questions.map((question)=><option key={question.id} value={question.id}>{question.category}: {question.text}</option>)}</select></div><div className="form-field"><label>Possible client answer</label><input className="text-input" value={answer} onChange={(event)=>{setAnswer(event.target.value);setPreview(null)}} placeholder="Write a possible answer..."/></div><Button icon={Zap} onClick={runPreview} disabled={!selectedQuestionId||!answer.trim()||loadingPreview}>{loadingPreview?'Preparing preview':'Run simulation'}</Button></div> : <p className="muted">No open decisions were generated for this request.</p>}
-      {preview && <div className="whatif-preview-results"><div className="whatif-preview-head"><CheckCircle2 size={18}/><div><strong>Here is what could change</strong><span>{activeQuestion?.text || preview.question}</span></div><StatusPill status="ai_proposed"/></div><div className="whatif-preview-grid">{(preview.impact||[]).map((item:string,index:number)=><div className="whatif-preview-item" key={`${item}-${index}`} style={{animationDelay:`${index*90}ms`}}><span>{String(index+1).padStart(2,'0')}</span><p>{item}</p></div>)}</div><div className="whatif-preview-foot"><LockKeyhole size={14}/>{preview.notice || 'This is a preview only. Your saved project and confirmed scope remain unchanged.'}</div></div>}
-    </Card>
-    <div className="bottom-trust"><ShieldCheck size={15}/> Simulated answers are temporary. Your saved requirements, decisions and brief remain unchanged.</div>
+    <SectionHeading eyebrow="WHAT-IF SIMULATION" title="See how a decision changes the work" description="Compare alternative interpretations, estimate the scope impact and keep the original project untouched." action={<span className="sandbox-tag">Saved previews · no scope change</span>}/>
+    {project.scenarios.length > 0 && <div className="whatif-scenario-picks">{project.scenarios.map((scenario, index) => <button key={scenario.id} className={selectedScenario?.id === scenario.id ? 'selected' : ''} onClick={() => { setSelectedScenarioId(scenario.id); setSimulation(null); setSelectedPath('a') }}><span>CASE {String(index + 1).padStart(2, '0')}</span><strong>{scenario.title}</strong><small>Impact {scenario.severity}/5</small></button>)}</div>}
+    {selectedScenario ? <Card className="visual-simulation-card whatif-visual-card" padding="lg">
+      <div className="visual-simulation-heading"><div><div className="eyebrow">SCOPE COMPARISON</div><h2>{selectedScenario.title}</h2><p>{selectedScenario.failure_chain}</p></div><div className="visual-path-switch"><button className={selectedPath === 'a' ? 'active' : ''} onClick={() => { setSelectedPath('a'); setSimulation(null) }}>Possible path A</button><button className={selectedPath === 'b' ? 'active' : ''} onClick={() => { setSelectedPath('b'); setSimulation(null) }}>Possible path B</button></div></div>
+      <ScopeSimulationVisual scenario={selectedScenario} selectedPath={selectedPath} previewActive={Boolean(simulation)}/>
+      <div className="whatif-outcome-cards"><div className="whatif-outcome-card outcome-a"><span>{selectedPath === 'a' ? 'SELECTED INTERPRETATION' : 'ALTERNATIVE INTERPRETATION'}</span><h3>{selectedScenario.alternative_a.split('.')[0] || 'Option A'}</h3><p>{selectedScenario.alternative_a}</p></div><div className="whatif-outcome-card outcome-b"><span>{selectedPath === 'b' ? 'SELECTED INTERPRETATION' : 'ALTERNATIVE INTERPRETATION'}</span><h3>{selectedScenario.alternative_b.split('.')[0] || 'Option B'}</h3><p>{selectedScenario.alternative_b}</p></div></div>
+      <div className="simulation-run-panel"><div className="form-field"><label htmlFor="simulation-answer">Optional answer or assumption</label><textarea id="simulation-answer" className="text-area" rows={2} value={answer} onChange={(event) => { setAnswer(event.target.value); setSimulation(null) }} placeholder="e.g. Customers should browse products only. No online checkout is needed."/></div><Button icon={Zap} onClick={() => void runSimulation()} disabled={running}>{running ? 'Calculating impact' : 'Calculate scope impact'}</Button></div>
+    </Card> : <EmptyState icon={GitCompareArrows} title="No scenarios to compare" detail="There are no alternative scope paths in this analysis."/>}
+    {simulation && <section className="simulation-quantified-results">
+      <div className="analysis-results-heading"><div><div className="eyebrow">SIMULATION RESULTS</div><h2>{simulation.label}</h2><p>Projected changes for the selected branch. This is an indicative planning model, not a quote.</p></div><StatusPill status="ai_proposed"/></div>
+      <div className="simulation-metric-grid">
+        <div className="simulation-metric"><span>Effort range</span><strong>{simulation.metrics.planning_effort_low_hours}–{simulation.metrics.planning_effort_high_hours}h</strong><small>Indicative additional planning effort</small></div>
+        <div className="simulation-metric"><span>Deliverables affected</span><strong>{simulation.metrics.affected_deliverables}</strong><small>Current linked deliverables</small></div>
+        <div className="simulation-metric"><span>Connected decisions</span><strong>{simulation.metrics.connected_decisions}</strong><small>Upstream and downstream links</small></div>
+        <div className="simulation-metric"><span>Risk exposure</span><strong>{simulation.metrics.risk_exposure_before} → {simulation.metrics.risk_exposure_projected}</strong><small>Severity points, not probability</small></div>
+      </div>
+      <div className="simulation-detail-grid">
+        <Card padding="lg"><div className="eyebrow">DELIVERABLE CHANGES</div><h2>What could be added or removed</h2><div className="simulation-change-list">{simulation.changes.deliverables_added.map((item) => <div className="simulation-change added" key={`a-${item}`}><Plus size={14}/>{item}</div>)}{simulation.changes.deliverables_removed.map((item) => <div className="simulation-change removed" key={`r-${item}`}><X size={14}/>{item}</div>)}{!simulation.changes.deliverables_added.length && !simulation.changes.deliverables_removed.length && <p className="muted">No direct deliverable change identified for this branch.</p>}</div></Card>
+        <Card padding="lg"><div className="eyebrow">DEPENDENCIES & RESIDUAL RISK</div><h2>What remains connected</h2><div className="simulation-change-list">{simulation.changes.dependency_effects.map((item, index) => <div className="simulation-change" key={index}><GitBranch size={14}/>{item}</div>)}{!simulation.changes.dependency_effects.length && <p className="muted">No additional dependency path was identified.</p>}</div><div className="residual-risk"><AlertTriangle size={15}/><div><strong>Residual risk</strong><p>{simulation.changes.residual_risk}</p></div></div></Card>
+      </div>
+      <Card padding="lg"><div className="eyebrow">HOW TO READ THESE NUMBERS</div><div className="simulation-assumptions">{assumptions.map((item, index) => <p key={index}><Info size={13}/>{item}</p>)}</div></Card>
+    </section>}
+    {project.simulations?.length > 0 && <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">SAVED EXPLORATIONS</div><h2>Recent what-if runs</h2></div><span className="micro-label">{project.simulations.length} saved</span></div><div className="simulation-history-list">{project.simulations.slice(0, 8).map((item) => <div className="simulation-history-row" key={item.id}><div><strong>{item.label}</strong><span>{formatDate(item.created_at)} · Path {item.path.toUpperCase()}</span></div><strong>{item.metrics.planning_effort_low_hours}–{item.metrics.planning_effort_high_hours}h</strong></div>)}</div></Card>}
+    <div className="bottom-trust"><ShieldCheck size={15}/> Simulations are saved for reference only. They never update confirmed scope, client decisions or readiness gates.</div>
   </div>
 }
 
+function CommunicationPage({ project, onDraft, onSaveDraft, onExtract, onVerify, onReject, busy }: {
+  project: ProjectState
+  onDraft: (introduction: string) => Promise<any>
+  onSaveDraft: (messageId: string, content: string) => Promise<boolean>
+  onExtract: (message: string) => Promise<any>
+  onVerify: (questionId: string, responseId: string, answer: string) => Promise<void>
+  onReject: (questionId: string, responseId: string) => Promise<void>
+  busy: boolean
+}) {
+  const [introduction, setIntroduction] = useState('')
+  const [draft, setDraft] = useState('')
+  const [draftId, setDraftId] = useState('')
+  const [draftDirty, setDraftDirty] = useState(false)
+  const [reply, setReply] = useState('')
+  const [matches, setMatches] = useState<ExtractedDecision[]>([])
+  const [extractSummary, setExtractSummary] = useState('')
+  const [pendingReview, setPendingReview] = useState<string | null>(null)
+  const [copyState, setCopyState] = useState(false)
+  useEffect(() => {
+    if (draftDirty) return
+    const savedDraft = [...(project.communications || [])].reverse().find((item) => item.kind === 'outgoing_draft' && item.status === 'draft')
+    setDraft(savedDraft?.content || '')
+    setDraftId(savedDraft?.id || '')
+  }, [project.id, project.communications, draftDirty])
+  const makeDraft = async () => { const result = await onDraft(introduction); if (result?.message?.content) { setDraft(result.message.content); setDraftId(result.message.id); setDraftDirty(false) } }
+  const saveDraft = async () => { if (!draftId || !draftDirty) return; const saved = await onSaveDraft(draftId, draft); if (saved) setDraftDirty(false) }
+  const parseReply = async () => { const result = await onExtract(reply); if (result) { setMatches(result.matches || []); setExtractSummary(result.summary || '') } }
+  const copyDraft = async () => { try { await navigator.clipboard.writeText(draft); setCopyState(true); window.setTimeout(() => setCopyState(false), 1500) } catch { setCopyState(false) } }
+  const reviewMatch = async (match: ExtractedDecision, approved: boolean) => {
+    setPendingReview(match.response_id)
+    try {
+      if (approved) await onVerify(match.question_id, match.response_id, match.suggested_answer)
+      else await onReject(match.question_id, match.response_id)
+      setMatches((items) => items.filter((item) => item.response_id !== match.response_id))
+    } finally { setPendingReview(null) }
+  }
+  const pendingCount = project.responses.filter((item) => item.status === 'pending_review').length
+  return <div className="page-content communication-page">
+    <SectionHeading eyebrow="CLIENT COMMUNICATION" title="Turn open decisions into clear conversations" description="Prepare a focused message for your client, then bring their reply back for structured human review."/>
+    <div className="communication-grid">
+      <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">OUTGOING MESSAGE</div><h2>Ask the right questions</h2><p>Build a client-ready message from the unresolved decisions in this project.</p></div><span className="communication-icon"><Mail size={18}/></span></div><div className="form-field"><label htmlFor="message-intro">Personal introduction (optional)</label><textarea id="message-intro" className="text-area" rows={2} value={introduction} onChange={(event) => setIntroduction(event.target.value)} placeholder="Hi, thanks for sharing the project details..."/></div><Button icon={WandSparkles} onClick={() => void makeDraft()} disabled={busy || !project.questions.some((q) => !['verified','not_applicable'].includes(q.status))}>Prepare client message</Button>{draft && <div className="communication-draft"><div className="draft-toolbar"><span>EDITABLE MESSAGE</span><div className="draft-toolbar-actions"><Button size="sm" variant="secondary" onClick={() => void saveDraft()} disabled={!draftId || !draftDirty || busy}>Save edits</Button><Button size="sm" variant="secondary" icon={copyState ? Check : Copy} onClick={() => void copyDraft()}>{copyState ? 'Copied' : 'Copy message'}</Button></div></div><textarea className="text-area message-editor" value={draft} onChange={(event) => { setDraft(event.target.value); setDraftDirty(true) }} rows={12}/><p className="helper-text">{draftDirty ? 'Edits are not saved yet.' : 'Saved draft. Edit the message before sending it through your usual email or chat app.'}</p></div>}</Card>
+      <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">INCOMING REPLY</div><h2>Understand what the client answered</h2><p>Paste a reply. Possible decisions will be matched to existing questions and kept unverified until you approve them.</p></div><span className="communication-icon"><MessageSquare size={18}/></span></div><textarea className="text-area reply-editor" rows={8} value={reply} onChange={(event) => setReply(event.target.value)} placeholder="Paste the client's email or chat reply here..."/><Button icon={Sparkles} onClick={() => void parseReply()} disabled={busy || reply.trim().length < 5}>Extract possible decisions</Button>{extractSummary && <div className="extraction-summary"><Info size={14}/>{extractSummary}</div>}{matches.length > 0 && <div className="extracted-decision-list">{matches.map((match) => <div className="extracted-decision" key={match.response_id}><div className="extracted-confidence"><strong>{Math.round(match.confidence * 100)}%</strong><span>match confidence</span></div><div className="extracted-copy"><strong>{match.question}</strong><p>{match.suggested_answer}</p><small>{match.reason}</small></div><div className="extracted-actions"><Button size="sm" onClick={() => void reviewMatch(match, true)} disabled={pendingReview === match.response_id || busy}>Verify</Button><Button size="sm" variant="ghost" onClick={() => void reviewMatch(match, false)} disabled={pendingReview === match.response_id || busy}>Return</Button></div></div>)}</div>}</Card>
+    </div>
+    <div className="communication-history-grid"><Card padding="lg"><div className="card-heading"><div><div className="eyebrow">REVIEW QUEUE</div><h2>Responses awaiting approval</h2></div><StatusPill status={pendingCount ? 'pending_review' : 'verified'}/></div>{pendingCount ? <div className="communication-history-list">{project.responses.filter((item) => item.status === 'pending_review').slice(0, 6).map((item) => { const question = project.questions.find((q) => q.id === item.question_id); return <div className="communication-history-row communication-pending-row" key={item.id}><div><strong>{question?.text || 'Client decision'}</strong><span>{item.selected_answer || item.text.slice(0, 120)}</span></div><div className="communication-pending-actions"><Button size="sm" onClick={() => question && void onVerify(question.id, item.id, item.selected_answer || item.text)} disabled={busy || !question}>Verify</Button><Button size="sm" variant="ghost" onClick={() => question && void onReject(question.id, item.id)} disabled={busy || !question}>Return</Button></div></div> })}</div> : <p className="muted">No client responses are waiting for review.</p>}</Card><Card padding="lg"><div className="card-heading"><div><div className="eyebrow">MESSAGE HISTORY</div><h2>Recent communication</h2></div><span className="micro-label">{project.communications?.length || 0} saved</span></div>{project.communications?.length ? <div className="communication-history-list">{project.communications.slice(0, 6).map((item) => <div className="communication-history-row" key={item.id}><div><strong>{item.kind === 'outgoing_draft' ? 'Message to client' : 'Client reply'}</strong><span>{item.content.slice(0, 110).replace(/\s+/g, ' ')}{item.content.length > 110 ? '…' : ''}</span></div><time>{formatDate(item.created_at)}</time></div>)}</div> : <p className="muted">Prepared messages and incoming replies will appear here.</p>}</Card></div>
+    <div className="bottom-trust"><ShieldCheck size={15}/> A client message can suggest decisions, but only your review can verify a response and trigger a brief revision.</div>
+  </div>
+}
+
+function DeeperReviewPage({ project, onRun, onReview, busy }: { project: ProjectState; onRun: (task: string, useResearch: boolean) => Promise<any>; onReview: (runId: string, status: 'reviewed' | 'dismissed', note: string) => Promise<void>; busy: boolean }) {
+  const [task, setTask] = useState('Review this project for overlooked scope risks, missing acceptance conditions, integration dependencies and the next decisions that matter most.')
+  const [useResearch, setUseResearch] = useState(true)
+  const [reviewNote, setReviewNote] = useState<Record<string, string>>({})
+  const run = async () => { await onRun(task, useResearch) }
+  return <div className="page-content deeper-review-page">
+    <SectionHeading eyebrow="DEEPER REVIEW" title="Take a closer look at this project" description="Ask for another perspective on the current brief. Findings remain suggestions until you review them."/>
+    <Card padding="lg" className="deeper-review-launch"><div className="card-heading"><div><div className="eyebrow">REVIEW REQUEST</div><h2>What should we investigate?</h2><p>Focus the review on the areas that matter for this project.</p></div><span className="communication-icon"><Sparkles size={18}/></span></div><textarea className="text-area review-task-input" rows={4} value={task} onChange={(event) => setTask(event.target.value)} placeholder="Describe what you want reviewed..."/><label className="research-toggle"><input type="checkbox" checked={useResearch} onChange={(event) => setUseResearch(event.target.checked)}/><span><strong>Include public reference research</strong><small>Use relevant public guidance as context. It will never be treated as client evidence.</small></span><Globe2 size={18}/></label><Button icon={Sparkles} onClick={() => void run()} disabled={busy || task.trim().length < 3}>{busy ? 'Preparing your review' : 'Run deeper review'}</Button></Card>
+    <div className="deeper-review-heading"><div><div className="eyebrow">SAVED REVIEW RESULTS</div><h2>Review history</h2><p>Each run stays attached to this project. Recommendations do not silently alter the brief.</p></div><span className="micro-label">{project.agent_runs?.length || 0} saved reviews</span></div>
+    {project.agent_runs?.length ? <div className="deeper-review-list">{project.agent_runs.map((item) => <Card padding="lg" className="deeper-review-result" key={item.id}><div className="card-heading"><div><div className="eyebrow">{formatDate(item.created_at)}</div><h2>{item.task}</h2><p>{item.summary}</p></div><StatusPill status={item.review_status || 'pending'}/></div><div className="review-stage-track">{item.stages.map((stage, index) => {
+      const stageKey = String(stage.id || '').toLowerCase()
+      const customerStage = stageKey.includes('plan') ? ['Set review focus', 'The review was tailored to your request.']
+        : stageKey.includes('research') ? ['Check public context', 'Relevant public references were considered separately from your brief.']
+        : stageKey.includes('analyse') || stageKey.includes('analysis') ? ['Explore possible outcomes', 'Potential gaps and alternative interpretations were examined.']
+        : stageKey.includes('validate') ? ['Check supporting evidence', 'Findings were checked against the original project information.']
+        : stageKey.includes('compile') ? ['Prepare recommendations', 'Suggested next steps are ready for your review.']
+        : ['Review step', 'This part of the review has been completed.']
+      return <div className="review-stage" key={`${item.id}-${stage.id || index}`}><span>{String(index + 1).padStart(2, '0')}</span><strong>{customerStage[0]}</strong><small>{customerStage[1]}</small></div>
+    })}</div><div className="review-result-grid"><div><h3>Potential risks</h3>{item.risks.length ? item.risks.slice(0, 5).map((risk, i) => <div className="review-result-row" key={i}><AlertTriangle size={14}/><span><strong>{risk.title || 'Potential issue'}</strong><small>{risk.consequence || risk.failure_chain || ''}</small></span></div>) : <p className="muted">No additional risks proposed.</p>}</div><div><h3>Suggested next steps</h3>{item.recommended_actions.length ? item.recommended_actions.slice(0, 5).map((action, i) => <div className="review-result-row" key={i}><CheckCircle2 size={14}/><span><strong>{action.title || 'Suggested action'}</strong><small>{action.detail || ''}</small></span></div>) : <p className="muted">No actions proposed.</p>}</div></div>{item.sources.length > 0 && <div className="review-source-list"><h3>Public references</h3>{item.sources.slice(0, 6).map((source, i) => <a key={i} href={source.url} target="_blank" rel="noreferrer"><ExternalLink size={13}/><span>{source.title || source.url}</span></a>)}</div>}{item.review_status === 'pending' && <div className="review-decision-panel"><label className="field-label">Review note (optional)</label><input className="text-input" value={reviewNote[item.id] || ''} onChange={(event) => setReviewNote((value) => ({ ...value, [item.id]: event.target.value }))} placeholder="What should be kept or ignored?"/><div className="review-decision-actions"><Button size="sm" onClick={() => void onReview(item.id, 'reviewed', reviewNote[item.id] || '')} disabled={busy}>Mark reviewed</Button><Button size="sm" variant="secondary" onClick={() => void onReview(item.id, 'dismissed', reviewNote[item.id] || '')} disabled={busy}>Dismiss suggestions</Button></div></div>}{item.review_note && <p className="helper-text">Review note: {item.review_note}</p>}</Card>)}</div> : <EmptyState icon={Sparkles} title="No deeper reviews yet" detail="Run a focused review to get additional risks, recommendations and public references tied to this project."/>}
+  </div>
+}
+
+function AccountModal({ open, onClose, onSubmit, busy }: { open: boolean; onClose: () => void; onSubmit: (mode: 'register' | 'login', email: string, password: string, displayName: string) => Promise<void>; busy: boolean }) {
+  const [mode, setMode] = useState<'register' | 'login'>('register')
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [displayName, setDisplayName] = useState('')
+  useEffect(() => { if (open) { setEmail(''); setPassword(''); setDisplayName('') } }, [open, mode])
+  if (!open) return null
+  return <Modal open={open} title={mode === 'register' ? 'Save your work across devices' : 'Welcome back'} onClose={onClose}>
+    <form className="modal-body account-form" onSubmit={(event) => { event.preventDefault(); void onSubmit(mode, email, password, displayName) }}>
+      <p>{mode === 'register' ? 'Create an account to keep your projects when you change browser or device. Your current guest projects will move with you.' : 'Sign in to open your saved projects. Any work in this guest browser will be added to your account.'}</p>
+      <div className="account-mode-switch"><button type="button" className={mode === 'register' ? 'active' : ''} onClick={() => setMode('register')}>Create account</button><button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => setMode('login')}>Sign in</button></div>
+      {mode === 'register' && <><label className="field-label" htmlFor="account-name">Your name</label><input id="account-name" className="text-input" autoComplete="name" value={displayName} onChange={(event) => setDisplayName(event.target.value)} placeholder="Name"/></>}
+      <label className="field-label" htmlFor="account-email">Email address</label><input id="account-email" className="text-input" type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com"/>
+      <label className="field-label" htmlFor="account-password">Password</label><input id="account-password" className="text-input" type="password" autoComplete={mode === 'register' ? 'new-password' : 'current-password'} minLength={10} required value={password} onChange={(event) => setPassword(event.target.value)} placeholder="At least 10 characters"/>
+      <div className="account-security-note"><LockKeyhole size={14}/> Your current guest projects will be transferred after account access is confirmed.</div>
+      <div className="modal-actions"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button type="submit" disabled={busy || !email.trim() || password.length < 10}>{busy ? 'Please wait' : mode === 'register' ? 'Create account' : 'Sign in'}</Button></div>
+    </form>
+  </Modal>
+}
 
 function QuestionResponseEditor({ question, responses, onRecord, onVerify, onReject, onNotApplicable, onRestore, busy }: {
   question: QueueQuestion; responses: ResponseRecord[]; onRecord: (text: string, answer: string) => Promise<void>;
@@ -542,6 +659,8 @@ function App() {
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [account, setAccount] = useState<{ id: string; email: string; display_name: string } | null>(null)
+  const [accountModalOpen, setAccountModalOpen] = useState(false)
 
   const notify = useCallback((message: string, kind: 'success' | 'error' | 'info' = 'success') => setToast({ message, kind }), [])
 
@@ -572,6 +691,9 @@ function App() {
     let active = true
     const init = async () => {
       try {
+        if (getAuthToken()) {
+          try { setAccount(await api.me()) } catch { setAuthToken(null) }
+        }
         const list = await api.listProjects()
         if (!active) return
         setProjects(list)
@@ -617,6 +739,87 @@ function App() {
       setBusy(false)
     }
   }, [project?.id, loadProject, refreshProjects, notify])
+
+  const handleSimulate = async (scenarioId: string, path: 'a' | 'b', answer: string) => {
+    if (!project) return null
+    setBusy(true)
+    try {
+      const result = await api.simulate(project.id, scenarioId, path, answer)
+      await loadProject(project.id)
+      await refreshProjects()
+      notify('Simulation saved. Your confirmed scope is unchanged.')
+      return result
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Simulation could not be completed.', 'error')
+      return null
+    } finally { setBusy(false) }
+  }
+
+  const handleDraftClientMessage = async (introduction: string) => {
+    if (!project) return null
+    return await runAction(() => api.draftClientMessage(project.id, introduction), 'Client message prepared.')
+  }
+
+  const handleSaveClientMessage = async (messageId: string, content: string): Promise<boolean> => {
+    if (!project) return false
+    const result = await runAction(() => api.updateClientMessage(project.id, messageId, content), 'Client message draft saved.')
+    return Boolean(result)
+  }
+
+  const handleExtractClientResponse = async (message: string) => {
+    if (!project) return null
+    return await runAction(() => api.extractClientResponse(project.id, message), 'Client reply saved for human review.')
+  }
+
+  const handleAgentRun = async (task: string, useResearch: boolean) => {
+    if (!project) return null
+    return await runAction(() => api.runAgent(project.id, task, useResearch), 'Deeper review saved.')
+  }
+
+  const handleAgentReview = async (runId: string, status: 'reviewed' | 'dismissed', note: string) => {
+    if (!project) return
+    await runAction(() => api.reviewAgentRun(project.id, runId, status, note), status === 'reviewed' ? 'Review marked complete.' : 'Suggestions dismissed.')
+  }
+
+  const handleAccountSubmit = async (mode: 'register' | 'login', email: string, password: string, displayName: string) => {
+    setBusy(true)
+    try {
+      const result = mode === 'register' ? await api.register(email, password, displayName) : await api.login(email, password)
+      setAuthToken(result.token)
+      setAccount(result.account)
+      const list = await api.listProjects()
+      setProjects(list)
+      if (list.length) {
+        const current = await api.getProject(list[0].id)
+        setProject(current)
+        await loadSupplemental(current.id)
+        setPage(current.analysed ? 'overview' : 'analyse')
+      } else {
+        const created = await api.createProject({ name: 'New project', client: '', project_type: 'Website', request_text: STARTER_REQUEST })
+        setProject(created)
+        await loadSupplemental(created.id)
+        await refreshProjects()
+        setPage('analyse')
+      }
+      setView('app')
+      setAccountModalOpen(false)
+      notify(result.migrated_projects ? `${result.migrated_projects} guest project(s) moved to your account.` : 'Your account is ready.')
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Account access could not be completed.', 'error')
+    } finally { setBusy(false) }
+  }
+
+  const handleLogout = () => {
+    setAuthToken(null)
+    setAccount(null)
+    setProject(null)
+    setProjects([])
+    setReadinessData(null)
+    setQueue([])
+    setView('landing')
+    setPage('analyse')
+    notify('You have signed out. Guest mode is still available.')
+  }
 
   const handleLaunch = async () => {
     setView('app')
@@ -792,21 +995,24 @@ function App() {
       <div className="sidebar-brand"><div className="brand-mark">B</div><div className="brand-wordmark"><strong>BriefReady</strong><span>PROJECT WORKSPACE</span></div><button className="collapse-control" onClick={()=>mobileNavOpen ? setMobileNavOpen(false) : setSidebarCollapsed((value)=>!value)} aria-label={mobileNavOpen ? 'Close navigation' : 'Collapse navigation'}><PanelLeftClose size={16}/></button></div>
       <div className="sidebar-project"><div className="project-avatar">{project.name.slice(0,1).toUpperCase()}</div><div className="sidebar-project-copy"><span>Current project</span><select aria-label="Current project" value={project.id} onChange={(event)=>void handleSwitchProject(event.target.value)}>{projects.map((item)=><option key={item.id} value={item.id}>{item.name}</option>)}</select></div><ChevronDown size={14}/></div>
       <nav className="sidebar-nav">{navItems.map((item)=><div key={item.id}>{item.section&&<div className="nav-section-label">{item.section}</div>}<button className={cn('nav-item',page===item.id&&'active')} onClick={()=>{setPage(item.id);setMobileNavOpen(false)}}><item.icon size={17}/><span>{item.label}</span>{item.id==='clarification'&&openQuestions>0&&<b>{openQuestions}</b>}</button></div>)}</nav>
-      <div className="sidebar-bottom"><div className="sidebar-help"><div className="help-icon"><ShieldCheck size={15}/></div><div><strong>Your work is saved</strong><span>Return to this browser to continue</span></div></div><div className="team-identity"><div className="team-avatar">G</div><div><strong>Guest workspace</strong><span>No account required</span></div><MoreHorizontal size={16}/></div></div>
+      <div className="sidebar-bottom"><div className="sidebar-help"><div className="help-icon"><ShieldCheck size={15}/></div><div><strong>Your work is saved</strong><span>Return to this browser to continue</span></div></div><div className="team-identity account-identity"><div className="team-avatar">{account ? (account.display_name || account.email).slice(0,1).toUpperCase() : 'G'}</div><div><strong>{account ? (account.display_name || 'Your account') : 'Guest workspace'}</strong><span>{account ? account.email : 'Your projects stay in this browser'}</span></div>{account ? <button className="account-mini-action" onClick={handleLogout} title="Sign out" aria-label="Sign out"><LogOut size={15}/></button> : <button className="account-mini-action" onClick={()=>setAccountModalOpen(true)} title="Save across devices" aria-label="Save across devices"><UserPlus size={15}/></button>}</div></div>
     </aside>
     <main className="main-shell">
-      <header className="topbar"><div className="topbar-left"><button className="mobile-nav-toggle" type="button" onClick={()=>setMobileNavOpen(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="breadcrumb"><span>BriefReady</span><ChevronRight size={13}/><strong>{project.name}</strong>{selectedNav&&<><ChevronRight size={13}/><span>{selectedNav.label}</span></>}</div></div><div className="topbar-right"><span className={cn('save-state',busy&&'save-state-busy')}>{busy?<RefreshCw size={12} className="spinner-icon"/>:<span/>}{busy?'Working':'Saved'}</span><span className="no-auth-label">GUEST WORKSPACE</span></div></header>
+      <header className="topbar"><div className="topbar-left"><button className="mobile-nav-toggle" type="button" onClick={()=>setMobileNavOpen(true)} aria-label="Open navigation"><Menu size={20}/></button><div className="breadcrumb"><span>BriefReady</span><ChevronRight size={13}/><strong>{project.name}</strong>{selectedNav&&<><ChevronRight size={13}/><span>{selectedNav.label}</span></>}</div></div><div className="topbar-right"><span className={cn('save-state',busy&&'save-state-busy')}>{busy?<RefreshCw size={12} className="spinner-icon"/>:<span/>}{busy?'Working':'Saved'}</span><button className="account-top-action" onClick={()=>account ? handleLogout() : setAccountModalOpen(true)}>{account ? <><UserRound size={13}/>{account.display_name || account.email}<LogOut size={12}/></> : <><UserPlus size={13}/>Save across devices</>}</button></div></header>
       <div className="workspace-bar"><div className="workspace-bar-left"><span className="workspace-type">{project.project_type}</span><span className="workspace-dot">•</span><span className="workspace-client">{project.client||'No client added'}</span><span className="workspace-dot">•</span><span className="workspace-date">Updated {formatDate(project.updated_at)}</span></div><div className="workspace-bar-right"><span className="revision-label">REV {String(project.revision).padStart(3,'0')}</span><Button variant="secondary" size="sm" icon={Plus} onClick={()=>setNewProjectOpen(true)}>New project</Button></div></div>
       {page==='overview'&&<OverviewPage project={project} readinessData={readinessData} onNavigate={setPage}/>}
       {page==='analyse'&&<AnalysePage project={project} onAnalyse={handleAnalyse} onSaveDraft={handleSaveDraft} onUpdateRequirement={handleRequirementUpdate} onNavigate={setPage} busy={busy} savingDraft={savingDraft}/>}
-      {page==='whatif'&&<WhatIfPage project={project} onPreview={handlePreview}/>}
+      {page==='whatif'&&<WhatIfPage project={project} onSimulate={handleSimulate}/>}
       {page==='premortem'&&<PremortemPage project={project} onReviewScenario={async(scenarioId,status)=>{await runAction(()=>api.reviewScenario(project.id,scenarioId,status,status==='false_positive'?'Reviewed and excluded from risk ranking.':'Returned to active review.'),status==='false_positive'?'Scenario marked as not relevant.':'Scenario restored to review.')}}/>}
+      {page==='communication'&&<CommunicationPage project={project} onDraft={handleDraftClientMessage} onSaveDraft={handleSaveClientMessage} onExtract={handleExtractClientResponse} onVerify={handleVerify} onReject={handleReject} busy={busy}/>}
+      {page==='review'&&<DeeperReviewPage project={project} onRun={handleAgentRun} onReview={handleAgentReview} busy={busy}/>}
       {page==='clarification'&&<ClarificationPage project={project} queue={queue} onRecordResponse={handleRecordResponse} onVerify={handleVerify} onReject={handleReject} onEffort={handleEffort} onPreview={handlePreview} onReopen={async(id)=>{await runAction(()=>api.reopenQuestion(project.id,id),'Decision reopened. Related risks are active again.')}} onNotApplicable={handleNotApplicable} onRestore={handleRestoreQuestion} busy={busy}/>}
       {page==='assurance'&&<AssurancePage project={project} readinessData={readinessData} onSaveBrief={handleSaveBrief} onExport={handleExport} onReviewRevision={handleRevisionReview} onSaveVersion={handleSaveVersion} onNavigate={setPage} busy={busy}/>}
       {page==='settings'&&<SettingsPage project={project} onReset={handleReset} onDelete={handleDelete} busy={busy}/>}
       <footer className="app-footer"><span>BriefReady</span><span>Your project scope, clearly understood</span><span>Private guest workspace</span></footer>
     </main>
     <Modal open={newProjectOpen} title="Create a new project" onClose={()=>setNewProjectOpen(false)} wide><NewProjectForm onCreate={handleCreateProject} busy={busy} onCancel={()=>setNewProjectOpen(false)}/></Modal>
+    <AccountModal open={accountModalOpen} onClose={()=>setAccountModalOpen(false)} onSubmit={handleAccountSubmit} busy={busy}/>
     {busy&&<LoadingSpinner fullScreen title="BriefReady" messages={['Reviewing the request','Finding open decisions','Checking possible delivery risks','Preparing the results']}/>}
     {toast&&<CenterToast message={toast.message} kind={toast.kind} onClose={()=>setToast(null)}/>}
   </div>

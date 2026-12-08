@@ -153,6 +153,8 @@ export interface ProjectState {
   brief: BriefSection
   versions: VersionRecord[]
   agent_runs: AgentRunRecord[]
+  communications: CommunicationRecord[]
+  simulations: SimulationRecord[]
   created_at: string
   updated_at: string
   revision: number
@@ -201,5 +203,56 @@ export interface AgentRunRecord {
   sources: Array<Record<string, any>>
   stages: Array<Record<string, any>>
   research_used: boolean
+  review_status: 'pending' | 'reviewed' | 'dismissed'
+  review_note: string
+  reviewed_at: string | null
   created_at: string
+}
+
+
+export interface SimulationRecord {
+  id: string
+  scenario_id: string
+  path: 'a' | 'b'
+  answer: string
+  label: string
+  metrics: {
+    affected_requirements: number
+    affected_deliverables: number
+    connected_decisions: number
+    downstream_decisions_unlocked: number
+    upstream_prerequisites: number
+    risk_exposure_before: number
+    risk_exposure_projected: number
+    residual_risk_points: number
+    planning_effort_low_hours: number
+    planning_effort_high_hours: number
+  }
+  changes: {
+    deliverables_added: string[]
+    deliverables_removed: string[]
+    affected_deliverables: string[]
+    dependency_effects: string[]
+    residual_risk: string
+  }
+  created_at: string
+}
+
+export interface CommunicationRecord {
+  id: string
+  kind: 'outgoing_draft' | 'incoming_response'
+  content: string
+  status: 'draft' | 'received' | 'processed'
+  extracted_decisions: Array<Record<string, any>>
+  created_at: string
+}
+
+export interface ExtractedDecision {
+  question_id: string
+  question: string
+  suggested_answer: string
+  confidence: number
+  reason: string
+  response_id: string
+  status: 'pending_review'
 }

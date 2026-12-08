@@ -12,6 +12,8 @@ class Settings(BaseSettings):
     allowed_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     retention_days: int = 30
     agent_max_runs_per_hour: int = 30
+    auth_secret: str = "change-this-auth-secret-in-production"
+    account_session_days: int = 30
 
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 

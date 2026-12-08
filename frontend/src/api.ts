@@ -1,4 +1,4 @@
-import type { ProjectState, ProjectListItem, ReadinessData, QueueQuestion, BriefSection, AgentRunRecord } from './types'
+import type { ProjectState, ProjectListItem, ReadinessData, QueueQuestion, BriefSection, AgentRunRecord, SimulationRecord, CommunicationRecord, ExtractedDecision } from './types'
 
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000/api').replace(/\/$/, '')
 
@@ -42,13 +42,22 @@ function getGuestId(): string {
 }
 
 const GUEST_ID = getGuestId()
+const AUTH_TOKEN_KEY = 'briefready.account.token.v1'
+
+export function getAuthToken(): string | null {
+  try { return window.localStorage.getItem(AUTH_TOKEN_KEY) } catch { return null }
+}
+
+export function setAuthToken(token: string | null): void {
+  try { if (token) window.localStorage.setItem(AUTH_TOKEN_KEY, token); else window.localStorage.removeItem(AUTH_TOKEN_KEY) } catch { /* Guest mode remains available if storage is restricted. */ }
+}
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response
   try {
     response = await fetch(`${API_BASE}${path}`, {
       ...init,
-      headers: { 'Content-Type': 'application/json', 'X-Guest-ID': GUEST_ID, ...(init.headers || {}) },
+      headers: { 'Content-Type': 'application/json', 'X-Guest-ID': GUEST_ID, ...(getAuthToken() ? { Authorization: `Bearer ${getAuthToken()}` } : {}), ...(init.headers || {}) },
     })
   } catch {
     throw new Error(`Cannot reach BriefReady API at ${API_BASE}. Start the backend and try again.`)
@@ -62,6 +71,9 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 export const api = {
+  register: (email: string, password: string, display_name: string) => request<{ token: string; account: { id: string; email: string; display_name: string }; migrated_projects: number }>('/auth/register', { method: 'POST', body: JSON.stringify({ email, password, display_name, guest_id: GUEST_ID }) }),
+  login: (email: string, password: string) => request<{ token: string; account: { id: string; email: string; display_name: string }; migrated_projects: number }>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, display_name: '', guest_id: GUEST_ID }) }),
+  me: () => request<{ id: string; email: string; display_name: string }>('/auth/me'),
   listProjects: () => request<ProjectListItem[]>('/projects'),
   getProject: (id: string) => request<ProjectState>(`/projects/${id}`),
   createProject: (data: { name: string; client: string; project_type: string; request_text: string }) => request<ProjectState>('/projects', { method: 'POST', body: JSON.stringify(data) }),
@@ -70,6 +82,11 @@ export const api = {
   resetProject: (id: string) => request<ProjectState>(`/projects/${id}/reset`, { method: 'POST' }),
   analyse: (id: string) => request<ProjectState>(`/projects/${id}/analyse`, { method: 'POST' }),
   runAgent: (id: string, task: string, use_research: boolean) => request<{ project: ProjectState; run: AgentRunRecord }>(`/projects/${id}/agent/run`, { method: 'POST', body: JSON.stringify({ task, use_research }) }),
+  reviewAgentRun: (id: string, runId: string, status: 'reviewed' | 'dismissed', note: string) => request<ProjectState>(`/projects/${id}/agent/runs/${runId}/review`, { method: 'POST', body: JSON.stringify({ status, note }) }),
+  simulate: (id: string, scenario_id: string, path: 'a' | 'b', answer: string) => request<{ project: ProjectState; simulation: SimulationRecord; assumptions: string[] }>(`/projects/${id}/simulate`, { method: 'POST', body: JSON.stringify({ scenario_id, path, answer }) }),
+  draftClientMessage: (id: string, introduction: string, include_deferred = true) => request<{ project: ProjectState; message: CommunicationRecord }>(`/projects/${id}/communication/draft`, { method: 'POST', body: JSON.stringify({ introduction, include_deferred }) }),
+  updateClientMessage: (id: string, messageId: string, content: string) => request<ProjectState>(`/projects/${id}/communication/${messageId}`, { method: 'PATCH', body: JSON.stringify({ content }) }),
+  extractClientResponse: (id: string, message: string) => request<{ project: ProjectState; communication: CommunicationRecord; summary: string; matches: ExtractedDecision[] }>(`/projects/${id}/communication/extract`, { method: 'POST', body: JSON.stringify({ message }) }),
   updateRequirement: (projectId: string, id: string, data: Record<string, unknown>) => request<ProjectState>(`/projects/${projectId}/requirements/${id}`, { method: 'PATCH', body: JSON.stringify(data) }),
   queue: (id: string) => request<QueueQuestion[]>(`/projects/${id}/clarification-queue`),
   recordResponse: (projectId: string, questionId: string, text: string, selected_answer: string) => request<ProjectState>(`/projects/${projectId}/questions/${questionId}/response`, { method: 'POST', body: JSON.stringify({ text, selected_answer }) }),

@@ -10,22 +10,27 @@ from fastapi import FastAPI, Depends, HTTPException, status, Request
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
-from sqlalchemy import select, text
+from sqlalchemy import select, text, update
 from .config import settings
-from .db import Base, engine, get_db, SessionLocal, get_current_guest_id, set_current_guest_id, reset_current_guest_id
-from .models import ProjectRecord
+from .db import Base, engine, get_db, SessionLocal, get_current_guest_id, get_current_account_id, get_current_owner, set_current_guest_id, reset_current_guest_id, set_current_account_id, reset_current_account_id
+from .models import ProjectRecord, AccountRecord
 from .schemas import (
     ProjectState, CreateProjectRequest, UpdateProjectRequest, UpdateRequirementRequest, ResponseRequest,
     VerifyRequest, EffortRequest, PreviewRequest, BriefUpdateRequest, RevisionReviewRequest, ScenarioReviewRequest,
-    Requirement, ResponseRecord, ApplicabilityRequest, AgentRunRequest, AgentRunRecord,
+    ResponseRecord, ApplicabilityRequest, AgentRunRequest, AgentRunRecord,
+    AuthRequest, SimulationRequest, SimulationRecord, ClientMessageDraftRequest,
+    ClientResponseImportRequest, CommunicationRecord, CommunicationUpdateRequest, AgentRunReviewRequest,
 )
 from .engine import (
     create_state, analyse_rules, add_activity, uid, now_iso,
     clarification_queue, readiness, consistency_checks, build_brief_markdown,
-    make_version, create_revision_proposal, quote_span, refresh_brief_evidence,
+    make_version, refresh_brief_evidence,
 )
 from .ai import analyse_with_gemini
-from .agent_workflow import run_scope_agent, agent_result_to_project_analysis
+from .agent_workflow import run_scope_agent, agent_result_to_project_analysis, extract_client_decisions
+from .auth import normalize_email, hash_password, verify_password, issue_token, verify_token
+from .simulation import build_simulation
+from .state_transitions import record_pending_response, review_client_response, reopen_verified_decision, review_scope_revision
 
 Base.metadata.create_all(bind=engine)
 # Safe in-place migration for workspaces created before anonymous guest isolation.
@@ -35,8 +40,12 @@ columns = {column["name"] for column in inspect(engine).get_columns("projects")}
 if "guest_id" not in columns:
     with engine.begin() as migration_connection:
         migration_connection.exec_driver_sql("ALTER TABLE projects ADD COLUMN guest_id VARCHAR(64) NOT NULL DEFAULT 'legacy-shared'")
+if "account_id" not in columns:
+    with engine.begin() as migration_connection:
+        migration_connection.exec_driver_sql("ALTER TABLE projects ADD COLUMN account_id VARCHAR(36)")
 with engine.begin() as migration_connection:
     migration_connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_projects_guest_id ON projects (guest_id)")
+    migration_connection.exec_driver_sql("CREATE INDEX IF NOT EXISTS ix_projects_account_id ON projects (account_id)")
 # Expired workspaces are removed on API start. Retention is configurable through RETENTION_DAYS.
 try:
     with SessionLocal() as retention_db:
@@ -52,12 +61,13 @@ except Exception:
 
 app = FastAPI(title=settings.app_name, version="2.0.0", description="Guest scoped evidence locked project scope intelligence API")
 _agent_run_windows: dict[str, deque[float]] = defaultdict(deque)
+_auth_attempt_windows: dict[str, deque[float]] = defaultdict(deque)
 
 def enforce_agent_rate_limit(request: Request):
-    guest_id = get_current_guest_id()
+    owner_type, owner_id = get_current_owner()
     forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
     client_ip = forwarded or (request.client.host if request.client else "unknown")
-    key = f"{guest_id}:{client_ip}"
+    key = f"{owner_type}:{owner_id}:{client_ip}"
     now = time.monotonic()
     window = _agent_run_windows[key]
     while window and now - window[0] > 3600:
@@ -66,27 +76,47 @@ def enforce_agent_rate_limit(request: Request):
         raise HTTPException(status_code=429, detail="Guest agent usage limit reached. Try again later.")
     window.append(now)
 
+
+def enforce_auth_rate_limit(request: Request):
+    forwarded = request.headers.get("x-forwarded-for", "").split(",", 1)[0].strip()
+    client_ip = forwarded or (request.client.host if request.client else "unknown")
+    window = _auth_attempt_windows[client_ip]
+    now = time.monotonic()
+    while window and now - window[0] > 900:
+        window.popleft()
+    if len(window) >= 12:
+        raise HTTPException(status_code=429, detail="Too many account attempts. Try again in a few minutes.")
+    window.append(now)
+
 # Anonymous workspaces use a random browser-generated ID. This is not authentication,
 # but it prevents accidental cross-browser data mixing in the guest-first product.
 @app.middleware("http")
 async def guest_workspace_context(request: Request, call_next):
-    # Browser CORS preflight requests intentionally do not include X-Guest-ID.
-    # Let the outer CORS middleware answer OPTIONS before guest validation runs.
-    if request.method == "OPTIONS":
+    # Public account endpoints have their own credential validation.
+    if request.url.path in {"/api/auth/register", "/api/auth/login"} or request.method == "OPTIONS":
         return await call_next(request)
     if request.url.path.startswith("/api/") and request.url.path != "/api/health":
+        authorization = request.headers.get("authorization", "")
+        if authorization.lower().startswith("bearer "):
+            claims = verify_token(authorization[7:].strip())
+            if not claims:
+                return JSONResponse(status_code=401, content={"detail": "Your account session has expired. Sign in again."})
+            token = set_current_account_id(str(claims["sub"]))
+            try:
+                return await call_next(request)
+            finally:
+                reset_current_account_id(token)
         guest_id = request.headers.get("x-guest-id", "")
         try:
             guest_id = str(UUID(guest_id))
         except (ValueError, TypeError, AttributeError):
-            return JSONResponse(status_code=400, content={"detail": "A valid X-Guest-ID is required. Start a fresh guest session in the browser."})
+            return JSONResponse(status_code=400, content={"detail": "A valid guest session is required. Start a fresh guest session in the browser."})
         token = set_current_guest_id(guest_id)
         try:
             return await call_next(request)
         finally:
             reset_current_guest_id(token)
     return await call_next(request)
-
 
 # Register CORS after the guest middleware so Starlette places it outermost.
 # This ensures preflight and error responses both carry the required CORS headers.
@@ -95,7 +125,7 @@ app.add_middleware(
     allow_origins=settings.cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "X-Guest-ID"],
+    allow_headers=["Content-Type", "X-Guest-ID", "Authorization"],
     max_age=600,
 )
 
@@ -125,7 +155,9 @@ def write_state(db: Session, record: ProjectRecord, state: ProjectState) -> Proj
 
 
 def get_record(db: Session, project_id: str) -> ProjectRecord:
-    record = db.scalar(select(ProjectRecord).where(ProjectRecord.id == project_id, ProjectRecord.guest_id == get_current_guest_id()))
+    owner_type, owner_id = get_current_owner()
+    ownership = ProjectRecord.account_id == owner_id if owner_type == "account" else ProjectRecord.guest_id == owner_id
+    record = db.scalar(select(ProjectRecord).where(ProjectRecord.id == project_id, ownership))
     if not record:
         raise HTTPException(status_code=404, detail="Project not found")
     return record
@@ -140,9 +172,73 @@ def health(db: Session = Depends(get_db)):
     return {"status": "ok", "service": "BriefReady", "database": "ok"}
 
 
+def _validated_guest_claim(payload_guest_id: str, request: Request) -> str:
+    """Only allow migration of the guest workspace represented by this browser header."""
+    try:
+        payload_id = str(UUID(payload_guest_id))
+        header_id = str(UUID(request.headers.get("x-guest-id", "")))
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(status_code=400, detail="A valid guest session is required to transfer this workspace.") from exc
+    if payload_id != header_id:
+        raise HTTPException(status_code=403, detail="The guest workspace does not match this browser session.")
+    return payload_id
+
+
+@app.post("/api/auth/register")
+def register_account(payload: AuthRequest, request: Request, db: Session = Depends(get_db)):
+    enforce_auth_rate_limit(request)
+    try:
+        email = normalize_email(payload.email)
+        guest_id = _validated_guest_claim(payload.guest_id, request)
+        password_hash = hash_password(payload.password)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if settings.auth_secret == "change-this-auth-secret-in-production":
+        raise HTTPException(status_code=503, detail="Account sessions are not configured. Set AUTH_SECRET in the backend environment.")
+    if db.scalar(select(AccountRecord).where(AccountRecord.email == email)):
+        raise HTTPException(status_code=409, detail="An account with this email already exists. Sign in instead.")
+    account = AccountRecord(id=str(uuid4()), email=email, display_name=payload.display_name.strip()[:100], password_hash=password_hash)
+    db.add(account)
+    db.flush()
+    migrated = db.execute(update(ProjectRecord).where(ProjectRecord.guest_id == guest_id, ProjectRecord.account_id.is_(None)).values(account_id=account.id, guest_id="")).rowcount or 0
+    db.commit()
+    return {"token": issue_token(account.id, account.email, settings.account_session_days), "account": {"id": account.id, "email": account.email, "display_name": account.display_name}, "migrated_projects": migrated}
+
+
+@app.post("/api/auth/login")
+def login_account(payload: AuthRequest, request: Request, db: Session = Depends(get_db)):
+    enforce_auth_rate_limit(request)
+    try:
+        email = normalize_email(payload.email)
+        guest_id = _validated_guest_claim(payload.guest_id, request)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if settings.auth_secret == "change-this-auth-secret-in-production":
+        raise HTTPException(status_code=503, detail="Account sessions are not configured. Set AUTH_SECRET in the backend environment.")
+    account = db.scalar(select(AccountRecord).where(AccountRecord.email == email))
+    if not account or not verify_password(payload.password, account.password_hash):
+        raise HTTPException(status_code=401, detail="Email or password is incorrect.")
+    migrated = db.execute(update(ProjectRecord).where(ProjectRecord.guest_id == guest_id, ProjectRecord.account_id.is_(None)).values(account_id=account.id, guest_id="")).rowcount or 0
+    db.commit()
+    return {"token": issue_token(account.id, account.email, settings.account_session_days), "account": {"id": account.id, "email": account.email, "display_name": account.display_name}, "migrated_projects": migrated}
+
+
+@app.get("/api/auth/me")
+def current_account(db: Session = Depends(get_db)):
+    account_id = get_current_account_id()
+    if not account_id:
+        raise HTTPException(status_code=401, detail="No signed-in account.")
+    account = db.get(AccountRecord, account_id)
+    if not account:
+        raise HTTPException(status_code=401, detail="Account no longer exists.")
+    return {"id": account.id, "email": account.email, "display_name": account.display_name}
+
+
 @app.get("/api/projects")
 def list_projects(db: Session = Depends(get_db)):
-    records = db.scalars(select(ProjectRecord).where(ProjectRecord.guest_id == get_current_guest_id()).order_by(ProjectRecord.updated_at.desc())).all()
+    owner_type, owner_id = get_current_owner()
+    ownership = ProjectRecord.account_id == owner_id if owner_type == "account" else ProjectRecord.guest_id == owner_id
+    records = db.scalars(select(ProjectRecord).where(ownership).order_by(ProjectRecord.updated_at.desc())).all()
     result = []
     for record in records:
         state = read_state(record)
@@ -157,7 +253,9 @@ def list_projects(db: Session = Depends(get_db)):
 @app.post("/api/projects", status_code=201)
 def create_project(payload: CreateProjectRequest, db: Session = Depends(get_db)):
     state = create_state(payload.name, payload.client, payload.project_type, payload.request_text)
-    record = ProjectRecord(id=state.id, guest_id=get_current_guest_id(), name=state.name, client=state.client, project_type=state.project_type,
+    owner_type, owner_id = get_current_owner()
+    record = ProjectRecord(id=state.id, guest_id=owner_id if owner_type == "guest" else "", account_id=owner_id if owner_type == "account" else None,
+        name=state.name, client=state.client, project_type=state.project_type,
         request_text=state.request_text, state_json=state.model_dump_json(), revision=1)
     db.add(record)
     db.commit()
@@ -226,26 +324,26 @@ async def analyse_project(project_id: str, request: Request, db: Session = Depen
             state.agent_runs.insert(0, run)
             state.agent_runs = state.agent_runs[:20]
         except Exception as exc:
-            state.analysis_note = f"Groq agent analysis was unavailable. Validated rule analysis was used instead. Details: {type(exc).__name__}."
+            state.analysis_note = f"Advanced analysis was unavailable. A validated baseline review was used instead. Details: {type(exc).__name__}."
             ai_result = None
     elif settings.gemini_api_key:
         try:
             ai_result = await analyse_with_gemini(state)
         except Exception as exc:
-            state.analysis_note = f"Gemini analysis was unavailable. Validated rule analysis was used instead. Details: {type(exc).__name__}."
+            state.analysis_note = f"Assisted analysis was unavailable. A validated baseline review was used instead. Details: {type(exc).__name__}."
     if ai_result:
         state.requirements, state.scenarios, state.questions = ai_result
         state.analysed = True
         if state.analysis_engine != "langgraph_groq":
             state.analysis_engine = "gemini"
-            state.analysis_note = f"Analysis proposed by {settings.gemini_model}. Exact source spans were checked by the API. Human review is still required before client decisions enter confirmed scope."
+            state.analysis_note = "Analysis suggestions were checked against exact source phrases. Human review is still required before client decisions enter confirmed scope."
         else:
-            state.analysis_note = f"LangGraph workflow using {settings.groq_model} completed. Deterministic evidence validation, graph integrity and readiness rules remain authoritative. Review all proposals before commitment."
+            state.analysis_note = "The request was reviewed. Evidence checks, decision dependencies and readiness rules remain authoritative. Review all proposals before commitment."
         confirmed = [r for r in state.requirements if r.status == "confirmed" and r.evidence_state == "source_confirmed"]
         state.brief.confirmed_scope = "\n".join(f"• {r.title}: {r.description}" for r in confirmed)
         state.brief.deliverables = [{"id": uid(), "title": r.deliverable or r.title, "status": "confirmed" if r.status == "confirmed" and r.evidence_state == "source_confirmed" else "to_confirm", "requirement_id": r.id, "checked": False} for r in state.requirements if r.deliverable]
         refresh_brief_evidence(state)
-        add_activity(state, "Requirements analysed", f"{state.analysis_engine} proposed {len(state.requirements)} requirements and {len(state.questions)} questions. Source evidence was validated.", "analysis")
+        add_activity(state, "Requirements analysed", f"Reviewed the request and linked {len(state.requirements)} findings and {len(state.questions)} decisions to the available evidence.", "analysis")
     else:
         existing_note = state.analysis_note
         analyse_rules(state)
@@ -278,7 +376,7 @@ async def run_agent(project_id: str, payload: AgentRunRequest, request: Request,
     )
     state.agent_runs.insert(0, run)
     state.agent_runs = state.agent_runs[:20]
-    add_activity(state, "Scope agent completed", f"{settings.groq_model} completed a reviewed workflow. Suggestions were saved separately from confirmed scope.", "agent")
+    add_activity(state, "Deeper review completed", "Additional risks and recommendations were saved for your review. They remain separate from confirmed scope.", "agent")
     updated = write_state(db, record, state)
     return {"project": updated, "run": run}
 
@@ -321,14 +419,10 @@ def record_response(project_id: str, question_id: str, payload: ResponseRequest,
     question = next((item for item in state.questions if item.id == question_id), None)
     if not question:
         raise HTTPException(status_code=404, detail="Question not found")
-    if question.status == "verified":
-        raise HTTPException(status_code=409, detail="Reopen the verified decision before recording a replacement response.")
-    response = ResponseRecord(id=uid(), question_id=question_id, text=payload.text.strip(), selected_answer=payload.selected_answer.strip(), status="pending_review", created_at=now_iso())
-    state.responses.insert(0, response)
-    question.status = "responded"
-    question.response_text = response.text
-    question.selected_answer = response.selected_answer
-    add_activity(state, "Client response recorded", f"Response captured for: {question.text}", "response")
+    try:
+        record_pending_response(state, question, payload.text, payload.selected_answer)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return write_state(db, record, state)
 
 
@@ -340,64 +434,11 @@ def verify_response(project_id: str, question_id: str, payload: VerifyRequest, d
     response = next((item for item in state.responses if item.id == payload.response_id and item.question_id == question_id), None)
     if not question or not response:
         raise HTTPException(status_code=404, detail="Question or response not found")
-    response.reviewer_note = payload.reviewer_note
-    response.reviewed_at = now_iso()
-    if not payload.approved:
-        response.status = "rejected"
-        question.status = "open"
-        question.response_text = ""
-        question.selected_answer = ""
-        add_activity(state, "Response returned for clarification", "The submitted response was not accepted as a verified decision.", "response")
-        return write_state(db, record, state)
-    previous_answer = question.last_verified_answer
-    answer = payload.selected_answer.strip()
-    if not answer:
-        raise HTTPException(status_code=422, detail="A verified answer is required")
-    response.status = "verified"
-    question.status = "verified"
-    question.selected_answer = answer
-    question.last_verified_answer = answer
-    question.response_text = response.text
-    question.verified_at = now_iso()
-    question.resolution_note = payload.reviewer_note
-    target = next((item for item in state.requirements if item.id == question.requirement_id), None)
-    if target:
-        # The response is human verified evidence, but the related brief change is still a
-        # proposal. Do not promote it into confirmed scope until that proposal is approved.
-        target.status = "unclear"
-        target.evidence_state = "client_verified"
-        target.evidence_quote = answer
-        target.evidence_source = "client_response"
-        target.evidence_response_id = response.id
-        target.evidence_start = None
-        target.evidence_end = None
-        target.description = f"Client verified: {answer}"
-        if question.category == "Conflict":
-            target.tags = [tag for tag in target.tags if tag != "conflict"]
-        target.updated_at = now_iso()
-    else:
-        target = Requirement(
-            id=uid(), title=question.category + " decision", description=f"Client verified: {answer}",
-            category=question.category, status="unclear", evidence_state="client_verified",
-            evidence_quote=answer, evidence_source="client_response", evidence_response_id=response.id,
-            confidence=1.0, deliverable=question.category + " decision", impact_area=question.category,
-            updated_at=now_iso(),
-        )
-        state.requirements.append(target)
-        question.requirement_id = target.id
-    # The verified answer is stored as evidence. Its scope effects are applied only after
-    # the separate brief revision approval step.
-    for scenario in state.scenarios:
-        if question.id in scenario.question_ids:
-            scenario.status = "resolved"
-            scenario.residual_risk = scenario.residual_risk or "Review remaining implementation detail during delivery planning."
-    refresh_brief_evidence(state)
-    proposal = create_revision_proposal(state, target, question, answer)
-    if previous_answer and previous_answer != answer:
-        proposal.title = f"Reconcile changed decision: {target.title}"
-        proposal.reason = f"A previously recorded decision changed from '{previous_answer}' to '{answer}'. Review the affected scope and retain the earlier version."
-    add_activity(state, "Decision verified", f"{question.category} decision was approved by human review. A brief revision is ready for review.", "verified")
-    make_version(state, "Verified decision", f"Captured verified answer for {question.category.lower()}.", "verified_decision")
+    try:
+        review_client_response(state, question, response, payload.selected_answer, payload.reviewer_note, payload.approved)
+    except ValueError as exc:
+        status_code = 409 if "already been reviewed" in str(exc) else 422
+        raise HTTPException(status_code=status_code, detail=str(exc)) from exc
     return write_state(db, record, state)
 
 
@@ -408,34 +449,7 @@ def reopen_question(project_id: str, question_id: str, db: Session = Depends(get
     question = next((item for item in state.questions if item.id == question_id), None)
     if not question:
         raise HTTPException(status_code=404, detail="Question not found")
-    question.status = "open"
-    question.verified_at = None
-    question.resolution_note = ""
-    question.response_text = ""
-    question.selected_answer = ""
-    # Restore the original evidence wording when reopening. The old approved answer remains
-    # available through response history and snapshots, but cannot silently satisfy the gate.
-    target = next((item for item in state.requirements if item.id == question.requirement_id), None)
-    linked_scenarios = [item for item in state.scenarios if question_id in item.question_ids]
-    if target and target.evidence_state == "client_verified":
-        source_quote = next((item.evidence_quote for item in linked_scenarios if item.evidence_quote), "")
-        start, end, exact = quote_span(state.request_text, source_quote)
-        target.status = "unclear"
-        target.evidence_state = "source_confirmed" if exact else "unresolved"
-        target.evidence_source = "request" if exact else "none"
-        target.evidence_quote = exact
-        target.evidence_response_id = None
-        target.evidence_start = start
-        target.evidence_end = end
-        target.description = "The original request supports this topic, but the previously verified decision has been reopened."
-        target.updated_at = now_iso()
-        if question.category == "Conflict" and "conflict" not in target.tags:
-            target.tags.append("conflict")
-    for scenario in state.scenarios:
-        if question_id in scenario.question_ids:
-            scenario.status = "active"
-    refresh_brief_evidence(state)
-    add_activity(state, "Decision reopened", f"{question.category} needs fresh confirmation. Downstream checks have been reopened.", "reopened")
+    reopen_verified_decision(state, question)
     return write_state(db, record, state)
 
 
@@ -538,6 +552,107 @@ def review_scenario(project_id: str, scenario_id: str, payload: ScenarioReviewRe
     return write_state(db, record, state)
 
 
+@app.post("/api/projects/{project_id}/simulate")
+def simulate_scenario(project_id: str, payload: SimulationRequest, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    scenario = next((item for item in state.scenarios if item.id == payload.scenario_id), None)
+    if not scenario:
+        raise HTTPException(status_code=404, detail="Scenario not found")
+    result = build_simulation(state, scenario, payload.path, payload.answer)
+    simulation = SimulationRecord(
+        id=uid(), scenario_id=scenario.id, path=payload.path, answer=payload.answer,
+        label=result["label"], metrics=result["metrics"], changes=result["changes"], created_at=now_iso(),
+    )
+    state.simulations.insert(0, simulation)
+    state.simulations = state.simulations[:40]
+    add_activity(state, "What-if simulation saved", f"Explored {scenario.title} using path {payload.path.upper()}. Canonical scope was not changed.", "simulation")
+    updated = write_state(db, record, state)
+    return {"project": updated, "simulation": simulation, "assumptions": result["assumptions"]}
+
+
+@app.post("/api/projects/{project_id}/communication/draft")
+def create_client_message_draft(project_id: str, payload: ClientMessageDraftRequest, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    open_questions = [q for q in state.questions if q.status not in {"verified", "not_applicable"} and (payload.include_deferred or q.applicability != "conditional")]
+    if not open_questions:
+        raise HTTPException(status_code=409, detail="There are no open decisions to include in a client message.")
+    lines = ["Hi,", "", payload.introduction.strip() or "To make sure we estimate and deliver the right solution, could you please clarify the points below?", ""]
+    for index, question in enumerate(open_questions[:20], 1):
+        lines.append(f"{index}. {question.text}")
+        if question.context:
+            lines.append(f"   Context: {question.context}")
+    lines.extend(["", "These answers will help us confirm the scope, estimate and delivery expectations accurately.", "", "Thanks"])
+    message = "\n".join(lines)
+    communication = CommunicationRecord(id=uid(), kind="outgoing_draft", content=message, status="draft", created_at=now_iso())
+    state.communications.insert(0, communication)
+    state.communications = state.communications[:80]
+    add_activity(state, "Client clarification message prepared", f"Prepared a message covering {min(len(open_questions), 20)} open decisions.", "communication")
+    updated = write_state(db, record, state)
+    return {"project": updated, "message": communication}
+
+
+@app.patch("/api/projects/{project_id}/communication/{communication_id}")
+def update_client_message(project_id: str, communication_id: str, payload: CommunicationUpdateRequest, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    message = next((item for item in state.communications if item.id == communication_id), None)
+    if not message or message.kind != "outgoing_draft":
+        raise HTTPException(status_code=404, detail="Outgoing draft not found")
+    if message.status != "draft":
+        raise HTTPException(status_code=409, detail="This message is no longer an editable draft")
+    message.content = payload.content
+    add_activity(state, "Client message draft edited", "The outgoing client message was saved.", "communication")
+    return write_state(db, record, state)
+
+
+@app.post("/api/projects/{project_id}/communication/extract")
+async def extract_client_response(project_id: str, payload: ClientResponseImportRequest, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    open_questions = [q for q in state.questions if q.status not in {"verified", "not_applicable"}]
+    if not open_questions:
+        raise HTTPException(status_code=409, detail="There are no open decisions to match this response against.")
+    try:
+        extracted = await asyncio.to_thread(extract_client_decisions, payload.message, [q.model_dump() for q in open_questions]) if settings.groq_api_key else {"summary": "No clear matches were extracted. Record the reply manually against each decision.", "matches": []}
+    except Exception as exc:
+        extracted = {"summary": f"Automatic extraction was unavailable ({type(exc).__name__}). The original message was saved for manual review.", "matches": []}
+    decisions = []
+    for match in extracted.get("matches", []):
+        question = next((q for q in open_questions if q.id == match.get("question_id")), None)
+        answer = str(match.get("suggested_answer", "")).strip()
+        if not question or not answer:
+            continue
+        response = ResponseRecord(id=uid(), question_id=question.id, text=payload.message, selected_answer=answer, status="pending_review", created_at=now_iso())
+        state.responses.insert(0, response)
+        question.status = "responded"
+        question.response_text = payload.message
+        question.selected_answer = answer
+        decisions.append({"question_id": question.id, "question": question.text, "suggested_answer": answer, "confidence": float(match.get("confidence", 0)), "reason": str(match.get("reason", "")), "response_id": response.id, "status": "pending_review"})
+    communication = CommunicationRecord(id=uid(), kind="incoming_response", content=payload.message, status="processed" if decisions else "received", extracted_decisions=decisions, created_at=now_iso())
+    state.communications.insert(0, communication)
+    state.communications = state.communications[:80]
+    state.responses = state.responses[:160]
+    add_activity(state, "Client reply received", f"Saved the incoming reply. {len(decisions)} possible decision(s) were prepared for human review; none were verified automatically.", "communication")
+    updated = write_state(db, record, state)
+    return {"project": updated, "communication": communication, "summary": extracted.get("summary", "Client reply saved."), "matches": decisions}
+
+
+@app.post("/api/projects/{project_id}/agent/runs/{run_id}/review")
+def review_agent_run(project_id: str, run_id: str, payload: AgentRunReviewRequest, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    run = next((item for item in state.agent_runs if item.id == run_id), None)
+    if not run:
+        raise HTTPException(status_code=404, detail="Review result not found")
+    run.review_status = payload.status
+    run.review_note = payload.note.strip()[:2000]
+    run.reviewed_at = now_iso()
+    add_activity(state, "Review result updated", f"A deeper review was marked {payload.status.replace('_', ' ')}. Suggestions remain separate from confirmed scope.", "agent_review")
+    return write_state(db, record, state)
+
+
 @app.get("/api/projects/{project_id}/readiness")
 def get_readiness(project_id: str, db: Session = Depends(get_db)):
     state = read_state(get_record(db, project_id))
@@ -579,35 +694,10 @@ def review_revision(project_id: str, proposal_id: str, payload: RevisionReviewRe
     proposal = next((item for item in state.revision_proposals if item.id == proposal_id), None)
     if not proposal:
         raise HTTPException(status_code=404, detail="Revision proposal not found")
-    proposal.reviewed_at = now_iso()
-    if not payload.approved:
-        proposal.status = "dismissed"
-        add_activity(state, "Brief revision dismissed", payload.note or proposal.title, "revision")
-    else:
-        proposal.status = "approved"
-        answer = str(proposal.patch.get("answer", "")).strip()
-        requirement = next((r for r in state.requirements if r.id == proposal.patch.get("requirement_id")), None)
-        question = next((q for q in state.questions if q.id == proposal.patch.get("question_id")), None)
-        if requirement and answer:
-            requirement.status = "confirmed"
-            requirement.evidence_state = "client_verified"
-            if question and question.category == "Conflict":
-                requirement.tags = [tag for tag in requirement.tags if tag != "conflict"]
-            if question and question.category == "Timeline":
-                state.brief.timeline = answer
-            if question and question.category == "Acceptance":
-                state.brief.acceptance_criteria = answer
-            if question and question.category == "Commerce":
-                answer_lower = answer.lower()
-                browse_only = any(term in answer_lower for term in ["browse", "catalogue", "catalog only", "offline", "no purchase", "not purchase"])
-                if browse_only:
-                    exclusion = "Online product purchasing, cart and checkout are outside the agreed scope; product pages remain a catalogue."
-                    if exclusion not in state.brief.exclusions:
-                        state.brief.exclusions = (state.brief.exclusions + "\n" + exclusion).strip()
-        # A proposed repair enters the canonical brief only after this explicit approval.
-        refresh_brief_evidence(state)
-        make_version(state, "Approved brief revision", payload.note or proposal.title, "approved_revision")
-        add_activity(state, "Brief revision approved", payload.note or proposal.title, "revision")
+    try:
+        review_scope_revision(state, proposal, payload.approved, payload.note)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return write_state(db, record, state)
 
 

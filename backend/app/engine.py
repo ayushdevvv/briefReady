@@ -382,7 +382,7 @@ def analyse_rules(state: ProjectState) -> None:
     state.questions = questions
     state.analysed = True
     state.analysis_engine = "rules"
-    state.analysis_note = "Rule assisted analysis is active. Add a Gemini API key to enable model proposed extraction. Every source quote is validated before it can enter the brief."
+    state.analysis_note = "The request was reviewed. Every source quote is checked before it can enter the brief."
     # Derive a first editable brief without promoting any unresolved suggestion.
     confirmed = [r for r in requirements if r.status == "confirmed" and r.evidence_state == "source_confirmed"]
     state.brief.confirmed_scope = "\n".join(f"• {r.title}: {r.description}" for r in confirmed)

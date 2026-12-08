@@ -365,3 +365,49 @@ def agent_result_to_project_analysis(request_text: str, result: dict[str, Any]) 
     # The deterministic template fills mandatory gate criteria and known website checks.
     # Agent additions stay suggestions unless exact source support was validated.
     return _merge_analysis(request_text, requirements, scenarios, questions)
+
+
+
+def extract_client_decisions(message: str, questions: list[dict[str, Any]]) -> dict[str, Any]:
+    """Map a pasted client reply only to existing questions; never verify it automatically."""
+    usable = [q for q in questions if q.get("status") not in {"verified", "not_applicable"}]
+    if not usable:
+        return {"matches": [], "summary": "There are no open decisions to match."}
+    ids = [str(q["id"]) for q in usable]
+    schema = {
+        "type": "object",
+        "properties": {
+            "summary": {"type": "string"},
+            "matches": {"type": "array", "items": {
+                "type": "object",
+                "properties": {
+                    "question_id": {"type": "string", "enum": ids},
+                    "suggested_answer": {"type": "string"},
+                    "confidence": {"type": "number"},
+                    "reason": {"type": "string"},
+                },
+                "required": ["question_id", "suggested_answer", "confidence", "reason"],
+                "additionalProperties": False,
+            }},
+        },
+        "required": ["summary", "matches"],
+        "additionalProperties": False,
+    }
+    question_context = "\n".join(f"{q['id']} | {q.get('category')} | {q.get('text')}" for q in usable)
+    result = _json_completion([
+        {"role": "system", "content": "You extract possible client decisions from a pasted message. Match only the supplied open question IDs. Do not invent answers. If the message does not clearly answer a question, omit it. These are suggestions for human review, never verified decisions."},
+        {"role": "user", "content": f"OPEN QUESTIONS:\n{question_context}\n\nCLIENT MESSAGE:\n{message}\n\nReturn only clear question matches. A confidence below 0.65 means the match is uncertain."},
+    ], "briefready_client_decisions", schema, 2200)
+    valid = []
+    seen = set()
+    for match in result.get("matches", []):
+        qid = str(match.get("question_id", ""))
+        answer = str(match.get("suggested_answer", "")).strip()
+        try:
+            confidence = max(0.0, min(1.0, float(match.get("confidence", 0))))
+        except (TypeError, ValueError):
+            confidence = 0.0
+        if qid in ids and qid not in seen and answer and confidence >= 0.35:
+            valid.append({**match, "confidence": confidence})
+            seen.add(qid)
+    return {"summary": str(result.get("summary", "Possible decisions extracted for review.")), "matches": valid}

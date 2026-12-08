@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "BriefReady human annotation record",
+  "type": "object",
+  "required": ["case_id", "scenario_family", "request_type", "complexity", "request_text", "requirements", "scenarios", "questions"],
+  "properties": {
+    "case_id": {"type": "string", "minLength": 1},
+    "scenario_family": {"type": "string", "minLength": 1, "description": "Keep near-duplicate requests and variants in the same family."},
+    "request_type": {"type": "string", "minLength": 1},
+    "complexity": {"type": "string", "enum": ["low", "medium", "high"]},
+    "request_text": {"type": "string", "minLength": 20},
+    "requirements": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "status", "evidence_quote"],
+        "properties": {
+          "title": {"type": "string"},
+          "status": {"enum": ["confirmed", "unclear", "missing"]},
+          "evidence_quote": {"type": "string"},
+          "critical": {"type": "boolean", "default": false}
+        }
+      }
+    },
+    "scenarios": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "trigger_quote", "severity"],
+        "properties": {
+          "title": {"type": "string"},
+          "trigger_quote": {"type": "string"},
+          "severity": {"type": "integer", "minimum": 1, "maximum": 5}
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["text", "applicable", "scenario_titles"],
+        "properties": {
+          "text": {"type": "string"},
+          "applicable": {"type": "boolean"},
+          "scenario_titles": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    },
+    "transitions": {"type": "array", "items": {"type": "object"}}
+  }
+}
