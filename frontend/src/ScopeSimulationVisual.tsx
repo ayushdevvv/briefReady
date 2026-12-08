@@ -75,6 +75,8 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null)
   const [graphReady, setGraphReady] = useState(false)
+  const [flatView, setFlatView] = useState(false)
+  const showFlat = webglUnavailable || flatView
 
   pathRef.current = selectedPath
   previewRef.current = previewActive
@@ -173,29 +175,24 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
       if (!width || !height) return
       camera.aspect = width / height
       camera.updateProjectionMatrix()
-      const bounds = new THREE.Box3().setFromObject(graphGroup)
-      if (bounds.isEmpty()) {
-        camera.position.set(0, 0, 12)
-        camera.lookAt(0, 0, 0)
-        fitDistance = 12
-        return
-      }
-      const sphere = bounds.getBoundingSphere(new THREE.Sphere())
-      const verticalFov = THREE.MathUtils.degToRad(camera.fov)
-      const horizontalFov = 2 * Math.atan(Math.tan(verticalFov / 2) * Math.max(0.35, camera.aspect))
-      const distance = Math.max(sphere.radius / Math.sin(verticalFov / 2), sphere.radius / Math.sin(horizontalFov / 2)) * 1.16
-      fitDistance = Math.max(7, distance)
-      cameraCenterZ = sphere.center.z
+      const points = graphNodes.map((node) => node.mesh.position).filter((p) => Number.isFinite(p.x + p.y + p.z))
+      const bounds = new THREE.Box3().setFromPoints(points)
+      const center = points.length ? bounds.getCenter(new THREE.Vector3()) : new THREE.Vector3()
+      const size = points.length ? bounds.getSize(new THREE.Vector3()) : new THREE.Vector3(8, 4, 0)
+      const tangent = Math.tan(THREE.MathUtils.degToRad(camera.fov) / 2)
+      const distance = Math.max((size.y / 2 + 0.9) / tangent, (size.x / 2 + 0.7) / (tangent * camera.aspect))
+      fitDistance = Math.max(7, distance + 1.5)
+      cameraCenterZ = center.z
       zoom = fitDistance
-      camera.position.set(sphere.center.x, sphere.center.y, cameraCenterZ + fitDistance)
-      camera.lookAt(sphere.center)
+      camera.position.set(center.x, center.y, cameraCenterZ + fitDistance)
+      camera.lookAt(center.x, center.y, center.z)
     }
 
     const renderFrame = (now: number) => {
       if (disposed || contextLost || !width || !height) return
       const time = now * 0.00025
       if (!reduceMotion.matches) {
-        autoYaw += 0.00012
+        autoYaw = Math.sin(time * 0.3) * 0.18
         smoothX += (pointerY - smoothX) * 0.035
         smoothY += (pointerX - smoothY) * 0.035
         world.rotation.x = userPitch + smoothX + Math.sin(time * 0.55) * 0.012
@@ -215,7 +212,7 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
         const pulse = reduceMotion.matches ? 1 : 1 + Math.sin(time * 2.1 + index * 0.62) * 0.035
         const emphasis = highlighted || related
         const targetScale = baseScale * pulse * (emphasis ? 1.08 : 0.83)
-        const targetOpacity = emphasis ? 1 : 0.55
+        const targetOpacity = emphasis ? 1 : 0.72
         const targetEmissive = emphasis ? (previewRef.current ? 0.22 : 0.12) : 0.025
         const interpolation = reduceMotion.matches ? 1 : 0.14
         mesh.scale.setScalar(mesh.scale.x + (targetScale - mesh.scale.x) * interpolation)
@@ -225,7 +222,7 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
       })
       graphEdges.forEach(({ path, material }) => {
         const isSelected = path === targetPath
-        const targetOpacity = isSelected ? (previewRef.current ? 0.94 : 0.76) : 0.16
+        const targetOpacity = isSelected ? (previewRef.current ? 0.94 : 0.76) : 0.34
         material.opacity = reduceMotion.matches ? targetOpacity : material.opacity + (targetOpacity - material.opacity) * 0.14
       })
       particles.forEach((particle) => {
@@ -237,7 +234,12 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
         material.opacity = reduceMotion.matches ? targetOpacity : material.opacity + (targetOpacity - material.opacity) * 0.14
       })
       camera.position.z += (cameraCenterZ + zoom - camera.position.z) * 0.12
-      renderer.render(scene, camera)
+      try {
+        renderer.render(scene, camera)
+      } catch (error) {
+        console.error('3D map failed, showing 2D map', error)
+        setWebglUnavailable(true)
+      }
     }
 
     const scheduleFrame = () => {
@@ -281,13 +283,13 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
         const curve = new THREE.CatmullRomCurve3([start, midpoint, end])
         const geometry = new THREE.TubeGeometry(curve, mobileGeometry ? 10 : 18, 0.012, mobileGeometry ? 3 : 4, false)
         const material = materialByPath[edge.path].clone()
-        material.opacity = 0.01
+        material.opacity = edge.path === pathRef.current ? 0.76 : 0.3
         const line = new THREE.Mesh(geometry, material)
         nextGroup.add(line)
         edgeRecords.push({ path: edge.path, curve, material })
         const particle = new THREE.Mesh(
           new THREE.SphereGeometry(0.047, mobileGeometry ? 6 : 8, mobileGeometry ? 5 : 6),
-          new THREE.MeshBasicMaterial({ color: PATH_COLORS[edge.path], transparent: true, opacity: 0.01 }),
+          new THREE.MeshBasicMaterial({ color: PATH_COLORS[edge.path], transparent: true, opacity: 0.8 }),
         )
         nextGroup.add(particle)
         movingParticles.push({ mesh: particle, curve, path: edge.path, offset: movingParticles.length * 0.11 })
@@ -306,7 +308,7 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
           emissive: new THREE.Color(color),
           emissiveIntensity: 0.005,
           transparent: true,
-          opacity: 0.01,
+          opacity: 1,
         })
         const mesh = new THREE.Mesh(geometry, material)
         mesh.position.set(node.position.x, node.position.y, node.position.z)
@@ -493,17 +495,19 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
     if (node.path === 'a' || node.path === 'b') onSelectPath?.(node.path)
   }
 
-  const point2d = (position: Vec3) => ({ x: 550 + position.x * 43, y: 215 - position.y * 48 })
+  const flatScaleY = Math.min(48, 180 / Math.max(1, ...graphModel.nodes.map((node) => Math.abs(node.position.y))))
+  const point2d = (position: Vec3) => ({ x: 550 + position.x * 43, y: 215 - position.y * flatScaleY })
   const nodePositions = new Map(graphModel.nodes.map((node) => [node.id, point2d(node.position)]))
 
   return (
     <div className="scope-simulation-visual">
       <div className="scope-simulation-meta">
         <div><span className="scope-simulation-kicker">LIVE COUNTERFACTUAL MAP</span><strong>{scenario.title}</strong></div>
+        <button type="button" className="scope-simulation-severity" style={{ marginLeft: 'auto', background: 'transparent', cursor: 'pointer' }} onClick={() => setFlatView((value) => !value)}>{flatView ? 'Show 3D' : 'Blank? Show 2D'}</button>
         <span className="scope-simulation-severity">Risk {scenario.severity}/5</span>
       </div>
       <div className="scope-simulation-canvas" ref={hostRef} aria-label="Interactive counterfactual scenario graph" role="group">
-        {webglUnavailable && graphReady && (
+        {showFlat && graphReady && (
           <div className="scope-visual-svg-fallback" role="region" aria-label="Interactive branching graph fallback">
             <svg viewBox="0 0 1100 430" role="img" aria-label="Original request branching into alternative A and alternative B, with linked requirements, decisions, deliverables and risks">
               <defs>
@@ -541,9 +545,9 @@ export default function ScopeSimulationVisual({ scenario, project, selectedPath,
             </svg>
           </div>
         )}
-        {!webglUnavailable && <div className="simulation-float-label simulation-source-label">ORIGINAL REQUEST</div>}
-        {!webglUnavailable && <div className="simulation-float-label simulation-path-a">PATH A · {shortText(cleanText(scenario.alternative_a, 'Not specified'), 30)}</div>}
-        {!webglUnavailable && <div className="simulation-float-label simulation-path-b">PATH B · {shortText(cleanText(scenario.alternative_b, 'Not specified'), 30)}</div>}
+        {!showFlat && <div className="simulation-float-label simulation-source-label">ORIGINAL REQUEST</div>}
+        {!showFlat && <div className="simulation-float-label simulation-path-a">PATH A · {shortText(cleanText(scenario.alternative_a, 'Not specified'), 30)}</div>}
+        {!showFlat && <div className="simulation-float-label simulation-path-b">PATH B · {shortText(cleanText(scenario.alternative_b, 'Not specified'), 30)}</div>}
         {activeNode && <div className="scope-node-inspector" aria-live="polite"><div><span>{activeNode.kind.toUpperCase()}</span><button type="button" aria-label="Close node details" onClick={() => { setHoveredNodeId(null); setSelectedNodeId(null) }}>×</button></div><strong>{activeNode.title}</strong><p>{activeNode.detail}</p>{activeNode.requirementIds.length > 0 && <small>Requirements: {activeNode.requirementIds.length}</small>}{activeNode.deliverableIds.length > 0 && <small>Deliverables: {activeNode.deliverableIds.length}</small>}</div>}
       </div>
       <div className="scope-simulation-legend"><span><i className="legend-source" />Original request</span><span><i className="legend-a" />Interpretation A</span><span><i className="legend-b" />Interpretation B</span><span className="scope-simulation-hint">Drag to rotate · scroll to zoom · select a node</span></div>
