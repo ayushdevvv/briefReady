@@ -206,3 +206,7 @@ Evaluation needs at least 50 anonymised, permitted requests labelled by two revi
     python evaluation/evaluate_predictions.py --gold evaluation_artifacts/holdout.locked.jsonl --predictions evaluation_artifacts/briefready_predictions.jsonl --output evaluation_artifacts/briefready_metrics.json
 
 Freeze model, prompts and thresholds before the holdout run, and retire a holdout once it informs a change.
+
+## Finals features and verification
+
+See [FINAL_BUILD.md](FINAL_BUILD.md) for the three Round 3 commitments, judge journeys, actual test results and outstanding limitations. Combined comparisons are in What-if, private client conversations in Client messages, and scope change review in Project memory. The GitHub Actions workflow verifies backend tests and the frontend production build.

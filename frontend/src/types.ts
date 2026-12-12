@@ -5,6 +5,7 @@ export type QuestionStatus = 'open' | 'responded' | 'verified' | 'deferred' | 'n
 export interface Requirement {
   id: string
   title: string
+  scope_status?: 'active' | 'excluded' | 'superseded'
   description: string
   category: string
   status: RequirementStatus
@@ -36,6 +37,9 @@ export interface Scenario {
   evidence_quote: string
   status: 'active' | 'resolved' | 'false_positive'
   residual_risk: string
+  residual_severity?: number | null
+  resolved_by_question_id?: string | null
+  resolution_basis?: string
   created_at: string
 }
 
@@ -72,6 +76,8 @@ export interface Question {
   verified_at: string | null
   resolution_note: string
   sort_priority: number
+  generated_follow_up?: boolean
+  follow_up_key?: string
 }
 
 export interface QueueQuestion extends Question {
@@ -119,6 +125,9 @@ export interface ResponseRecord {
   created_at: string
   reviewed_at: string | null
   reviewer_note: string
+  source?: 'workspace' | 'discovery_link'
+  stakeholder_label?: string
+  source_session_id?: string | null
 }
 
 export interface ActivityItem {
@@ -193,6 +202,10 @@ export interface ProjectState {
   agent_runs: AgentRunRecord[]
   communications: CommunicationRecord[]
   simulations: SimulationRecord[]
+  counterfactual_runs?: CounterfactualRunRecord[]
+  discovery_sessions?: DiscoverySessionSummary[]
+  scope_change_proposals?: ScopeChangeProposal[]
+  scope_baseline?: ScopeBaseline
   created_at: string
   updated_at: string
   revision: number
@@ -293,4 +306,79 @@ export interface ExtractedDecision {
   reason: string
   response_id: string
   status: 'pending_review'
+}
+
+
+export interface CounterfactualRunRecord {
+  id: string
+  selected_scenario_ids: string[]
+  variant_count: number
+  sensitivity?: Array<{scenario_id: string; title: string; max_effort_delta: number; max_risk_delta: number}>
+  variants: Array<{
+    id: string
+    label: string
+    choices: Array<{ scenario_id: string; scenario_title: string; path: 'a' | 'b'; interpretation: string }>
+    risk_exposure: number
+    interaction_risk_points: number
+    effort_low_hours: number
+    effort_high_hours: number
+    affected_requirements: string[]
+    affected_deliverables: string[]
+    deliverables_added: string[]
+    deliverables_removed: string[]
+    dependency_effects?: string[]
+    conflicting_deliverables?: string[]
+    interaction_notes: string[]
+    unresolved_questions: number
+  }>
+  created_at: string
+}
+
+export interface DiscoverySessionSummary {
+  id: string
+  token_hint: string
+  client_label: string
+  created_at: string
+  expires_at: string
+  revoked_at: string | null
+  completed: boolean
+  turn_count?: number
+  messages?: DiscoveryPublicMessage[]
+  flags: string[]
+}
+
+export interface ScopeChangeProposal {
+  id: string
+  source_message: string
+  summary: string
+  changes: Array<{ kind: 'added' | 'modified' | 'removed'; incoming_text: string; previous_text: string; matched_requirement_id: string | null; confidence: number; reason: string }>
+  affected_requirement_ids: string[]
+  impact?: {requirements: string[]; decisions: string[]; scenarios: string[]; deliverables: string[]; risk_points: number; effort_low_hours: number; effort_high_hours: number}
+  status: 'pending' | 'approved' | 'dismissed'
+  baseline_version: number
+  created_at: string
+  reviewed_at: string | null
+  review_note: string
+}
+
+export interface ScopeBaseline { version: number; updated_at: string; requirements: Array<Record<string, any>> }
+
+export interface DiscoveryPublicMessage {
+  id: string
+  role: 'assistant' | 'client'
+  content: string
+  created_at: string
+}
+
+export interface PublicDiscoverySession {
+  project_name: string
+  client_label: string
+  completed: boolean
+  active_question: { text: string; context: string; category: string } | null
+  messages: DiscoveryPublicMessage[]
+  progress: { asked: number; total_open: number }
+  flags: string[]
+  expires_at: string
+  follow_up_requested?: boolean
+  response_status?: string
 }

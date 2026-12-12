@@ -1,4 +1,4 @@
-import type { ProjectState, ProjectListItem, ReadinessData, QueueQuestion, BriefSection, AgentRunRecord, SimulationRecord, CommunicationRecord, ExtractedDecision } from './types'
+import type { ProjectState, ProjectListItem, ReadinessData, QueueQuestion, BriefSection, AgentRunRecord, SimulationRecord, CommunicationRecord, ExtractedDecision, CounterfactualRunRecord, ScopeChangeProposal, PublicDiscoverySession } from './types'
 
 const API_BASE = (import.meta.env.VITE_API_URL || 'http://localhost:8000/api').replace(/\/$/, '')
 
@@ -56,11 +56,27 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response: Response
   try {
     response = await fetch(`${API_BASE}${path}`, {
+      signal: AbortSignal.timeout(120000),
       ...init,
       headers: { 'Content-Type': 'application/json', 'X-Guest-ID': GUEST_ID, ...(getAuthToken() ? { Authorization: `Bearer ${getAuthToken()}` } : {}), ...(init.headers || {}) },
     })
   } catch {
-    throw new Error(`Cannot reach BriefReady API at ${API_BASE}. Start the backend and try again.`)
+    throw new Error(`BriefReady is temporarily unavailable. Check your connection and try again.`)
+  }
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) {
+    const detail = typeof payload.detail === 'string' ? payload.detail : `Request failed with status ${response.status}`
+    throw new Error(detail)
+  }
+  return payload as T
+}
+
+async function publicRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let response: Response
+  try {
+    response = await fetch(`${API_BASE}${path}`, { signal: AbortSignal.timeout(120000), ...init, headers: { 'Content-Type': 'application/json', ...(init.headers || {}) } })
+  } catch {
+    throw new Error('The client discovery link could not reach BriefReady. Check your connection and try again.')
   }
   const payload = await response.json().catch(() => ({}))
   if (!response.ok) {
@@ -84,6 +100,12 @@ export const api = {
   runAgent: (id: string, task: string, use_research: boolean) => request<{ project: ProjectState; run: AgentRunRecord }>(`/projects/${id}/agent/run`, { method: 'POST', body: JSON.stringify({ task, use_research }) }),
   reviewAgentRun: (id: string, runId: string, status: 'reviewed' | 'dismissed', note: string) => request<ProjectState>(`/projects/${id}/agent/runs/${runId}/review`, { method: 'POST', body: JSON.stringify({ status, note }) }),
   simulate: (id: string, scenario_id: string, path: 'a' | 'b', answer: string) => request<{ project: ProjectState; simulation: SimulationRecord; assumptions: string[] }>(`/projects/${id}/simulate`, { method: 'POST', body: JSON.stringify({ scenario_id, path, answer }) }),
+  compareCounterfactual: (id: string, scenario_ids: string[]) => request<{ project: ProjectState; run: CounterfactualRunRecord }>(`/projects/${id}/counterfactual/compare`, { method: 'POST', body: JSON.stringify({ scenario_ids }) }),
+  createDiscoverySession: (id: string, client_label: string, expires_in_hours: number, question_id?: string) => request<{ project: ProjectState; session: any; share_path: string }>(`/projects/${id}/discovery/sessions`, { method: 'POST', body: JSON.stringify({ client_label, expires_in_hours, question_id: question_id || null }) }),
+  listDiscoverySessions: (id: string) => request<any[]>(`/projects/${id}/discovery/sessions`),
+  revokeDiscoverySession: (id: string, session_id: string) => request<ProjectState>(`/projects/${id}/discovery/sessions/${session_id}/revoke`, { method: 'POST' }),
+  compareScopeMessage: (id: string, message: string) => request<{ project: ProjectState; proposal: ScopeChangeProposal }>(`/projects/${id}/memory/compare`, { method: 'POST', body: JSON.stringify({ message }) }),
+  reviewScopeChange: (id: string, proposal_id: string, approved: boolean, note: string) => request<ProjectState>(`/projects/${id}/memory/changes/${proposal_id}/review`, { method: 'POST', body: JSON.stringify({ approved, note }) }),
   draftClientMessage: (id: string, introduction: string, include_deferred = true) => request<{ project: ProjectState; message: CommunicationRecord }>(`/projects/${id}/communication/draft`, { method: 'POST', body: JSON.stringify({ introduction, include_deferred }) }),
   updateClientMessage: (id: string, messageId: string, content: string) => request<ProjectState>(`/projects/${id}/communication/${messageId}`, { method: 'PATCH', body: JSON.stringify({ content }) }),
   extractClientResponse: (id: string, message: string) => request<{ project: ProjectState; communication: CommunicationRecord; summary: string; matches: ExtractedDecision[] }>(`/projects/${id}/communication/extract`, { method: 'POST', body: JSON.stringify({ message }) }),
@@ -103,4 +125,6 @@ export const api = {
   reviewRevision: (projectId: string, proposalId: string, approved: boolean, note: string) => request<ProjectState>(`/projects/${projectId}/revisions/${proposalId}/review`, { method: 'POST', body: JSON.stringify({ approved, note }) }),
   createVersion: (projectId: string, note: string) => request<any>(`/projects/${projectId}/versions?note=${encodeURIComponent(note)}`, { method: 'POST' }),
   exportMarkdown: (projectId: string) => request<{ filename: string; markdown: string }>(`/projects/${projectId}/export.md`),
+  getPublicDiscovery: (projectId: string, token: string) => publicRequest<PublicDiscoverySession>(`/discovery/${encodeURIComponent(projectId)}/${encodeURIComponent(token)}`),
+  submitPublicDiscoveryAnswer: (projectId: string, token: string, answer: string) => publicRequest<PublicDiscoverySession>(`/discovery/${encodeURIComponent(projectId)}/${encodeURIComponent(token)}/answer`, { method: 'POST', body: JSON.stringify({ answer }) }),
 }

@@ -5,9 +5,6 @@ from datetime import datetime, timezone
 from typing import Any, TypedDict
 from urllib.parse import urlparse
 
-from groq import Groq
-from langgraph.graph import END, START, StateGraph
-from tavily import TavilyClient
 
 from .config import settings
 from .engine import quote_span, uid, now_iso
@@ -31,7 +28,8 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _client() -> Groq:
+def _client() -> Any:
+    from groq import Groq
     if not settings.groq_api_key:
         raise RuntimeError("GROQ_API_KEY is not configured on the backend")
     return Groq(api_key=settings.groq_api_key, timeout=45.0, max_retries=1)
@@ -151,6 +149,7 @@ def research_node(state: AgentState) -> dict[str, Any]:
     research_note = "Tavily research was not requested."
     if settings.tavily_api_key:
         try:
+            from tavily import TavilyClient
             client = TavilyClient(api_key=settings.tavily_api_key)
             for query in state.get("plan", {}).get("queries", [])[:3]:
                 response = client.search(query=query, search_depth="basic", max_results=3, include_answer=False)
@@ -239,6 +238,7 @@ def _next_after_plan(state: AgentState) -> str:
 
 
 def build_agent_graph():
+    from langgraph.graph import END, START, StateGraph
     graph = StateGraph(AgentState)
     graph.add_node("plan", plan_node)
     graph.add_node("research", research_node)
@@ -411,3 +411,29 @@ def extract_client_decisions(message: str, questions: list[dict[str, Any]]) -> d
             valid.append({**match, "confidence": confidence})
             seen.add(qid)
     return {"summary": str(result.get("summary", "Possible decisions extracted for review.")), "matches": valid}
+
+
+DISCOVERY_FOLLOWUP_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "needs_follow_up": {"type": "boolean"},
+        "follow_up_question": {"type": "string"},
+        "reason": {"type": "string"},
+    },
+    "required": ["needs_follow_up", "follow_up_question", "reason"],
+    "additionalProperties": False,
+}
+
+
+def generate_discovery_followup(question: dict[str, Any], answer: str, project_context: str, recent_messages: list[dict[str, str]]) -> dict[str, Any]:
+    """Return one bounded follow-up decision; never mark a client response as verified."""
+    history = "\n".join(f"{item.get('role', 'client')}: {item.get('content', '')[:600]}" for item in recent_messages[-8:])
+    result = _json_completion([
+        {"role": "system", "content": "You are a careful requirements interviewer. Decide whether the client's answer fully resolves the specific question. Ask one concise follow-up only when a material ambiguity remains. Do not invent requirements, offer multiple unrelated questions, or treat external knowledge as the client's intent. If the answer is sufficient, set needs_follow_up false and return an empty follow_up_question."},
+        {"role": "user", "content": f"PROJECT CONTEXT:\n{project_context[:2500]}\n\nCURRENT QUESTION:\n{question.get('text', '')}\n\nCLIENT ANSWER:\n{answer[:3000]}\n\nRECENT CONVERSATION:\n{history}\n\nReturn a single decision."},
+    ], "briefready_discovery_followup", DISCOVERY_FOLLOWUP_SCHEMA, 700)
+    result["needs_follow_up"] = bool(result.get("needs_follow_up"))
+    result["follow_up_question"] = str(result.get("follow_up_question", "")).strip()[:500]
+    if not result["follow_up_question"]:
+        result["needs_follow_up"] = False
+    return result

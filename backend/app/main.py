@@ -2,11 +2,15 @@ from __future__ import annotations
 import json
 import asyncio
 import time
+import hashlib
+import secrets
+import hmac
+import re
 from collections import defaultdict, deque
 from uuid import UUID
 from datetime import datetime, timezone, timedelta
 from uuid import uuid4
-from fastapi import FastAPI, Depends, HTTPException, status, Request
+from fastapi import FastAPI, Depends, HTTPException, status, Request, Response
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
@@ -20,6 +24,9 @@ from .schemas import (
     ResponseRecord, ApplicabilityRequest, AgentRunRequest, AgentRunRecord,
     AuthRequest, SimulationRequest, SimulationRecord, ClientMessageDraftRequest,
     ClientResponseImportRequest, CommunicationRecord, CommunicationUpdateRequest, AgentRunReviewRequest,
+    CounterfactualCompareRequest, CounterfactualRunRecord, DiscoverySessionCreateRequest,
+    DiscoveryAnswerRequest, DiscoverySessionRecord, DiscoveryMessage, ScopeCompareRequest,
+    ScopeChangeReviewRequest,
 )
 from .engine import (
     create_state, analyse_rules, add_activity, uid, now_iso,
@@ -27,11 +34,15 @@ from .engine import (
     make_version, refresh_brief_evidence,
 )
 from .ai import analyse_with_gemini
-from .agent_workflow import run_scope_agent, agent_result_to_project_analysis, extract_client_decisions
+from .agent_workflow import run_scope_agent, agent_result_to_project_analysis, extract_client_decisions, generate_discovery_followup
 from .auth import normalize_email, hash_password, verify_password, issue_token, verify_token
 from .simulation import build_simulation
 from .state_transitions import record_pending_response, review_client_response, reopen_verified_decision, review_scope_revision, refresh_scenario_resolution
 from .adaptive import generate_adaptive_suggestions, accept_adaptive_suggestion, dismiss_adaptive_suggestion
+from .counterfactual import build_multi_branch_run
+from .project_intelligence import capture_scope_baseline, compare_scope_message, review_scope_change
+from .discovery import (is_vague_client_answer, discovery_contradictions, public_discovery_session, enforce_discovery_submission_limit)
+from .state_transitions import review_scope_revision_with_memory
 
 Base.metadata.create_all(bind=engine)
 # Safe in-place migration for workspaces created before anonymous guest isolation.
@@ -89,12 +100,13 @@ def enforce_auth_rate_limit(request: Request):
         raise HTTPException(status_code=429, detail="Too many account attempts. Try again in a few minutes.")
     window.append(now)
 
+
 # Anonymous workspaces use a random browser-generated ID. This is not authentication,
 # but it prevents accidental cross-browser data mixing in the guest-first product.
 @app.middleware("http")
 async def guest_workspace_context(request: Request, call_next):
     # Public account endpoints have their own credential validation.
-    if request.url.path in {"/api/auth/register", "/api/auth/login"} or request.method == "OPTIONS":
+    if request.url.path in {"/api/auth/register", "/api/auth/login"} or request.url.path.startswith("/api/discovery/") or request.method == "OPTIONS":
         return await call_next(request)
     if request.url.path.startswith("/api/") and request.url.path != "/api/health":
         authorization = request.headers.get("authorization", "")
@@ -144,14 +156,12 @@ def write_state(db: Session, record: ProjectRecord, state: ProjectState) -> Proj
     # Persist the current queue's explainable scores with every project mutation.
     clarification_queue(state)
     state.updated_at = now_iso()
-    record.name = state.name
-    record.client = state.client
-    record.project_type = state.project_type
-    record.request_text = state.request_text
-    record.revision += 1
-    state.revision = record.revision
-    record.state_json = state.model_dump_json()
-    db.add(record)
+    expected_revision = state.revision
+    state.revision = expected_revision + 1
+    result = db.execute(update(ProjectRecord).where(ProjectRecord.id == record.id, ProjectRecord.revision == expected_revision).values(name=state.name, client=state.client, project_type=state.project_type, request_text=state.request_text, revision=state.revision, state_json=state.model_dump_json()).execution_options(synchronize_session=False))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This project changed in another session. Refresh and try again.")
     db.commit()
     db.refresh(record)
     return state
@@ -164,6 +174,36 @@ def get_record(db: Session, project_id: str) -> ProjectRecord:
     if not record:
         raise HTTPException(status_code=404, detail="Project not found")
     return record
+
+
+def get_public_record(db: Session, project_id: str) -> ProjectRecord:
+    record = db.scalar(select(ProjectRecord).where(ProjectRecord.id == project_id))
+    if not record:
+        raise HTTPException(status_code=404, detail="Discovery session not found")
+    return record
+
+
+def _discovery_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _load_discovery_session(db: Session, project_id: str, token: str) -> tuple[ProjectRecord, ProjectState, DiscoverySessionRecord]:
+    record = get_public_record(db, project_id)
+    state = read_state(record)
+    token_hash = _discovery_token_hash(token)
+    session = next((item for item in state.discovery_sessions if hmac.compare_digest(item.token_hash, token_hash)), None)
+    if not session or session.revoked_at:
+        raise HTTPException(status_code=404, detail="This discovery link is no longer available.")
+    try:
+        expiry = datetime.fromisoformat(session.expires_at.replace("Z", "+00:00"))
+        if expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise HTTPException(status_code=410, detail="This discovery link has expired.")
+    if expiry <= datetime.now(timezone.utc):
+        raise HTTPException(status_code=410, detail="This discovery link has expired.")
+    return record, state, session
+
 
 
 @app.get("/api/health")
@@ -288,6 +328,15 @@ def update_project(project_id: str, payload: UpdateProjectRequest, db: Session =
         state.questions = []
         state.responses = []
         state.revision_proposals = []
+        state.adaptive_suggestions = []
+        state.discovery_sessions = []
+        state.counterfactual_runs = []
+        state.scope_change_proposals = []
+        state.scope_baseline = type(state.scope_baseline)()
+        state.simulations = []
+        state.agent_runs = []
+        state.communications = []
+        state.versions = []
         state.brief = type(state.brief)(summary=f"Scope brief for {state.name}.")
         add_activity(state, "Source request updated", "A new source request was saved. Derived analysis was cleared and must be regenerated.", "source")
     else:
@@ -309,6 +358,10 @@ async def analyse_project(project_id: str, request: Request, db: Session = Depen
         enforce_agent_rate_limit(request)
     record = get_record(db, project_id)
     state = read_state(record)
+    if len(state.request_text.strip()) < 10:
+        raise HTTPException(status_code=422, detail="Enter a client request with at least ten characters.")
+    if state.analysed:
+        return state
     ai_result = None
     if settings.groq_api_key:
         try:
@@ -352,6 +405,7 @@ async def analyse_project(project_id: str, request: Request, db: Session = Depen
         analyse_rules(state)
         if existing_note:
             state.analysis_note = existing_note + " " + state.analysis_note
+    capture_scope_baseline(state)
     make_version(state, "Initial analysis", "Created the first evidence linked analysis snapshot.", "initial")
     return write_state(db, record, state)
 
@@ -578,22 +632,67 @@ def preview_answer(project_id: str, question_id: str, payload: PreviewRequest, d
     if not question:
         raise HTTPException(status_code=404, detail="Question not found")
     related = [s for s in state.scenarios if question_id in s.question_ids]
-    answer = payload.answer.lower()
-    impact = []
-    if question.category == "Commerce":
-        if any(term in answer for term in ["browse", "catalogue", "catalog only", "offline", "no purchase"]):
-            impact = ["Keep product pages as a catalogue", "Keep cart, checkout and fulfilment out of scope", "Review payment applicability separately"]
-        else:
-            impact = ["Add cart and checkout to the proposed scope", "Clarify fulfilment, taxes, stock and refunds", "Keep payment provider selection unresolved"]
-    elif question.category == "Payments":
-        impact = [f"Treat {payload.answer.strip()} as the intended payment boundary", "Confirm provider, refunds and settlement separately"]
-    elif question.category == "Booking":
-        impact = [f"Use {payload.answer.strip()} as the booking confirmation model", "Review cancellations, rescheduling and notifications"]
+    requirement = next((item for item in state.requirements if item.id == question.requirement_id), None)
+    answer_text = payload.answer.strip()
+
+    # Traverse the question graph without mutating canonical project state.
+    question_by_id = {item.id: item for item in state.questions}
+    downstream: set[str] = set(question.unlocks_question_ids)
+    frontier = list(question.unlocks_question_ids)
+    while frontier:
+        current_id = frontier.pop()
+        current = question_by_id.get(current_id)
+        if not current:
+            continue
+        for child_id in current.unlocks_question_ids:
+            if child_id not in downstream:
+                downstream.add(child_id)
+                frontier.append(child_id)
+    upstream = set(question.prerequisite_question_ids)
+    affected_scenarios = list(related)
+    for scenario in state.scenarios:
+        if scenario not in affected_scenarios and (scenario.requirement_ids == ([requirement.id] if requirement else []) or set(scenario.question_ids) & downstream):
+            affected_scenarios.append(scenario)
+
+    impact = [f"Preview how the decision '{question.text}' would be interpreted as: {answer_text}"]
+    if requirement:
+        impact.append(f"Directly affected requirement: {requirement.title}")
+        if requirement.deliverable:
+            impact.append(f"Potential deliverable to reassess: {requirement.deliverable}")
+    if downstream:
+        names = [question_by_id[item].text for item in downstream if item in question_by_id]
+        impact.append(f"The answer may unlock or change {len(names)} downstream decision(s): " + "; ".join(names[:3]))
     else:
-        impact = [f"Use the answer as a hypothetical value: {payload.answer.strip()}", "Human verification is required before any project state changes"]
-    return {"hypothetical": True, "canonical_state_changed": False, "question": question.text,
-        "answer": payload.answer, "affected_scenarios": [s.model_dump() for s in related], "impact": impact,
-        "notice": "This preview is isolated. It does not create a verified decision or change confirmed scope."}
+        impact.append("No explicit downstream question dependency is currently recorded.")
+    for scenario in affected_scenarios[:5]:
+        impact.append(f"Reassess risk: {scenario.title} (current severity {scenario.residual_severity if scenario.residual_severity is not None else scenario.severity}/5).")
+    if not related:
+        impact.append("No direct failure scenario is linked to this question. Review the requirement and readiness criteria manually.")
+    impact.append("The estimate and development gates would be recalculated only after a response is verified and any required brief revision is approved.")
+    return {
+        "hypothetical": True, "canonical_state_changed": False, "question": question.text,
+        "answer": answer_text, "requirement": requirement.model_dump() if requirement else None,
+        "affected_scenarios": [item.model_dump() for item in affected_scenarios],
+        "affected_downstream_questions": [question_by_id[item].model_dump() for item in downstream if item in question_by_id],
+        "impact": impact,
+        "notice": "This preview is isolated. It does not create a verified decision or change confirmed scope."
+    }
+
+
+@app.post("/api/projects/{project_id}/counterfactual/compare")
+def compare_counterfactual_branches(project_id: str, payload: CounterfactualCompareRequest, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    try:
+        result = build_multi_branch_run(state, payload.scenario_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    run = CounterfactualRunRecord.model_validate(result)
+    state.counterfactual_runs.insert(0, run)
+    state.counterfactual_runs = state.counterfactual_runs[:20]
+    add_activity(state, "Combined counterfactual comparison saved", f"Compared {run.variant_count} project variants across {len(payload.scenario_ids)} unresolved decisions.", "simulation")
+    updated = write_state(db, record, state)
+    return {"project": updated, "run": run}
 
 
 @app.post("/api/projects/{project_id}/scenarios/{scenario_id}/review")
@@ -714,6 +813,160 @@ def review_agent_run(project_id: str, run_id: str, payload: AgentRunReviewReques
     return write_state(db, record, state)
 
 
+@app.post("/api/projects/{project_id}/discovery/sessions")
+def create_discovery_session(project_id: str, payload: DiscoverySessionCreateRequest, request: Request, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    if not state.analysed:
+        raise HTTPException(status_code=409, detail="Analyse the project before inviting a client to clarify it.")
+    queue = clarification_queue(state)
+    first = None
+    if payload.question_id:
+        requested = next((item for item in queue if item.get("id") == payload.question_id), None)
+        if not requested or requested.get("status") not in {"open", "responded"} or not requested.get("prerequisites_met"):
+            raise HTTPException(status_code=422, detail="Choose an applicable decision whose prerequisites have been met.")
+        first = requested
+    else:
+        first = next((item for item in queue if item.get("status") == "open" and item.get("prerequisites_met") and item.get("rank") is not None), None)
+    if first is None:
+        raise HTTPException(status_code=409, detail="No applicable open decisions are available for a client conversation.")
+    token = secrets.token_urlsafe(36)
+    now = datetime.now(timezone.utc)
+    session = DiscoverySessionRecord(
+        id=uid(), token_hash=_discovery_token_hash(token), token_hint=token[:8],
+        client_label=payload.client_label.strip() or "Client", created_at=now_iso(),
+        expires_at=(now + timedelta(hours=payload.expires_in_hours)).isoformat(),
+        active_question_id=str(first["id"]) if first else None,
+        asked_question_ids=[str(first["id"])] if first else [], completed=first is None,
+        messages=[DiscoveryMessage(id=uid(), role="assistant", content=f"Hello {payload.client_label.strip() or 'there'}. We are clarifying a few decisions for {state.name}. Your answers will be reviewed by the project owner before they affect the agreed scope.", created_at=now_iso())],
+    )
+    if first:
+        session.messages.append(DiscoveryMessage(id=uid(), role="assistant", content=str(first["text"]), question_id=str(first["id"]), created_at=now_iso()))
+    state.discovery_sessions.insert(0, session)
+    state.discovery_sessions = state.discovery_sessions[:30]
+    add_activity(state, "Client discovery link created", f"A project-specific clarification session was created for {session.client_label}.", "discovery")
+    updated = write_state(db, record, state)
+    return {"project": updated, "session": {"id": session.id, "token_hint": session.token_hint, "client_label": session.client_label, "created_at": session.created_at, "expires_at": session.expires_at, "revoked_at": session.revoked_at, "completed": session.completed, "turn_count": len(session.messages), "flags": session.flags}, "share_path": f"/discover/{project_id}/{token}"}
+
+
+@app.get("/api/projects/{project_id}/discovery/sessions")
+def list_discovery_sessions(project_id: str, db: Session = Depends(get_db)):
+    state = read_state(get_record(db, project_id))
+    return [{"id": item.id, "token_hint": item.token_hint, "client_label": item.client_label, "created_at": item.created_at, "expires_at": item.expires_at, "revoked_at": item.revoked_at, "completed": item.completed, "turn_count": len(item.messages), "flags": item.flags} for item in state.discovery_sessions]
+
+
+@app.post("/api/projects/{project_id}/discovery/sessions/{session_id}/revoke")
+def revoke_discovery_session(project_id: str, session_id: str, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    session = next((item for item in state.discovery_sessions if item.id == session_id), None)
+    if not session:
+        raise HTTPException(status_code=404, detail="Discovery session not found")
+    if not session.revoked_at:
+        session.revoked_at = now_iso()
+        add_activity(state, "Client discovery link revoked", f"The link for {session.client_label} can no longer be used.", "discovery")
+    return write_state(db, record, state)
+
+
+@app.get("/api/discovery/{project_id}/{token}")
+def get_public_discovery(project_id: str, token: str, response: Response, db: Session = Depends(get_db)):
+    _, state, session = _load_discovery_session(db, project_id, token)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return public_discovery_session(state, session)
+
+
+@app.post("/api/discovery/{project_id}/{token}/answer")
+async def submit_public_discovery_answer(project_id: str, token: str, payload: DiscoveryAnswerRequest, request: Request, response: Response, db: Session = Depends(get_db)):
+    record, state, session = _load_discovery_session(db, project_id, token)
+    enforce_discovery_submission_limit(request, token)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    if session.completed or not session.active_question_id:
+        raise HTTPException(status_code=409, detail="This discovery session is complete.")
+    question = next((q for q in state.questions if q.id == session.active_question_id), None)
+    if not question or question.status not in {"open", "responded"}:
+        raise HTTPException(status_code=409, detail="This decision is no longer available. Ask the project owner for an updated link.")
+    answer = payload.answer.strip()
+    if len(answer) < 5:
+        raise HTTPException(status_code=422, detail="Please enter a meaningful response of at least five characters.")
+    session.messages.append(DiscoveryMessage(id=uid(), role="client", content=answer, question_id=question.id, created_at=now_iso()))
+
+    followup: dict = {"needs_follow_up": is_vague_client_answer(answer), "follow_up_question": "Could you be more specific about the behaviour you expect? For example, which option should apply and are there any conditions we should know?", "reason": "The answer appears too broad to resolve the decision safely."}
+    if settings.groq_api_key and not is_vague_client_answer(answer):
+        try:
+            recent = [{"role": item.role, "content": item.content} for item in session.messages[-8:]]
+            followup = await asyncio.to_thread(generate_discovery_followup, question.model_dump(), answer, state.request_text[:2500], recent)
+        except Exception:
+            followup = {"needs_follow_up": False, "follow_up_question": "", "reason": "The response was captured for owner review; automatic follow-up analysis was unavailable."}
+
+    if followup.get("needs_follow_up") and session.follow_up_count < 2:
+        session.follow_up_count += 1
+        prompt = str(followup.get("follow_up_question") or "Could you add one more detail so we can record your decision accurately?")[:500]
+        session.messages.append(DiscoveryMessage(id=uid(), role="assistant", content=prompt, question_id=question.id, created_at=now_iso()))
+        updated = write_state(db, record, state)
+        return {"project_name": updated.name, **public_discovery_session(updated, session), "follow_up_requested": True}
+
+    response_note = "Client discovery response captured. Project owner verification is required before it changes scope."
+    flags = discovery_contradictions(state, question.id, answer)
+    try:
+        record_pending_response(
+            state, question, answer, answer, source="discovery_link",
+            stakeholder_label=session.client_label, source_session_id=session.id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if flags:
+        session.flags.extend(flag for flag in flags if flag not in session.flags)
+        response = next((item for item in state.responses if item.question_id == question.id and item.text == answer), None)
+        if response:
+            response.reviewer_note = "Potential contradiction detected: " + " | ".join(flags)
+    session.messages.append(DiscoveryMessage(id=uid(), role="assistant", content="Thank you. Your response has been recorded and will be reviewed by the project owner. It has not changed the agreed project scope.", question_id=question.id, created_at=now_iso()))
+    session.follow_up_count = 0
+
+    queue = clarification_queue(state)
+    next_item = next((item for item in queue if item.get("status") == "open" and item.get("id") not in session.asked_question_ids and item.get("prerequisites_met") and item.get("rank") is not None), None)
+    if next_item:
+        session.active_question_id = str(next_item["id"])
+        session.asked_question_ids.append(session.active_question_id)
+        session.messages.append(DiscoveryMessage(id=uid(), role="assistant", content="Next decision: " + str(next_item["text"]), question_id=session.active_question_id, created_at=now_iso()))
+    else:
+        session.active_question_id = None
+        session.completed = True
+        session.messages.append(DiscoveryMessage(id=uid(), role="assistant", content="That completes this clarification session. The project owner will review the captured responses and follow up if anything needs more detail.", created_at=now_iso()))
+    add_activity(state, "Client discovery response captured", f"A response was recorded for {question.category}; owner review remains required.", "discovery")
+    write_state(db, record, state)
+    return {**public_discovery_session(state, session), "follow_up_requested": False, "response_status": "pending_review"}
+
+
+@app.post("/api/projects/{project_id}/memory/compare")
+def compare_incoming_scope_change(project_id: str, payload: ScopeCompareRequest, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    try:
+        proposal = compare_scope_message(state, payload.message)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    updated = write_state(db, record, state)
+    return {"project": updated, "proposal": proposal}
+
+
+@app.post("/api/projects/{project_id}/memory/changes/{proposal_id}/review")
+def review_incoming_scope_change(project_id: str, proposal_id: str, payload: ScopeChangeReviewRequest, db: Session = Depends(get_db)):
+    record = get_record(db, project_id)
+    state = read_state(record)
+    proposal = next((item for item in state.scope_change_proposals if item.id == proposal_id), None)
+    if not proposal:
+        raise HTTPException(status_code=404, detail="Scope change proposal not found")
+    try:
+        review_scope_change(state, proposal, payload.approved, payload.note)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return write_state(db, record, state)
+
+
 @app.get("/api/projects/{project_id}/readiness")
 def get_readiness(project_id: str, db: Session = Depends(get_db)):
     state = read_state(get_record(db, project_id))
@@ -756,7 +1009,7 @@ def review_revision(project_id: str, proposal_id: str, payload: RevisionReviewRe
     if not proposal:
         raise HTTPException(status_code=404, detail="Revision proposal not found")
     try:
-        review_scope_revision(state, proposal, payload.approved, payload.note)
+        review_scope_revision_with_memory(state, proposal, payload.approved, payload.note)
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return write_state(db, record, state)
@@ -777,10 +1030,18 @@ def reset_project(project_id: str, db: Session = Depends(get_db)):
     state.questions = []
     state.responses = []
     state.activities = []
+    state.adaptive_suggestions = []
     state.revision_proposals = []
     state.versions = []
+    state.agent_runs = []
+    state.communications = []
+    state.simulations = []
+    state.counterfactual_runs = []
+    state.discovery_sessions = []
+    state.scope_change_proposals = []
+    state.scope_baseline = type(state.scope_baseline)()
     state.analysed = False
     state.analysis_note = ""
     state.brief = type(state.brief)(summary=f"Scope brief for {state.name}.")
-    add_activity(state, "Project data reset", "All derived analysis, responses, evidence, graph state and versions were cleared.", "reset")
+    add_activity(state, "Project data reset", "Analysis, communications, simulations, discovery sessions, scope proposals, evidence, graph state and versions were cleared.", "reset")
     return write_state(db, record, state)

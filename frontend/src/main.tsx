@@ -3,6 +3,7 @@ import ReactDOM from 'react-dom/client'
 import '@xyflow/react/dist/style.css'
 import './styles.css'
 import App from './App'
+import ClientDiscovery from './ClientDiscovery'
 import './ui.css'
 
 // If a page ever crashes, offer a reload instead of a blank screen.
@@ -15,6 +16,11 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { fai
   }
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <ErrorBoundary><App /></ErrorBoundary>,
+const discoveryMatch = window.location.pathname.match(/^\/discover\/([^/]+)\/([^/]+)\/?$/)
+const root = ReactDOM.createRoot(document.getElementById('root')!)
+
+root.render(
+  <ErrorBoundary>{discoveryMatch
+    ? <ClientDiscovery projectId={decodeURIComponent(discoveryMatch[1])} token={decodeURIComponent(discoveryMatch[2])} />
+    : <App />}</ErrorBoundary>,
 )

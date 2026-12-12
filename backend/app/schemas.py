@@ -11,6 +11,7 @@ QuestionStatus = Literal["open", "responded", "verified", "deferred", "not_appli
 class Requirement(BaseModel):
     id: str
     title: str
+    scope_status: Literal["active", "excluded", "superseded"] = "active"
     description: str = ""
     category: str = "Functionality"
     status: RequirementStatus = "unclear"
@@ -42,6 +43,9 @@ class Scenario(BaseModel):
     evidence_quote: str = ""
     status: Literal["active", "resolved", "false_positive"] = "active"
     residual_risk: str = ""
+    residual_severity: int | None = Field(default=None, ge=0, le=5)
+    resolved_by_question_id: str | None = None
+    resolution_basis: str = ""
     created_at: str = ""
 
 
@@ -79,6 +83,8 @@ class Question(BaseModel):
     verified_at: str | None = None
     resolution_note: str = ""
     sort_priority: float = 0
+    generated_follow_up: bool = False
+    follow_up_key: str = ""
     adaptive_depth: int = Field(default=0, ge=0, le=2)
 
     def model_post_init(self, __context: Any) -> None:
@@ -103,6 +109,9 @@ class ResponseRecord(BaseModel):
     created_at: str
     reviewed_at: str | None = None
     reviewer_note: str = ""
+    source: Literal["workspace", "discovery_link"] = "workspace"
+    stakeholder_label: str = ""
+    source_session_id: str | None = None
 
 
 class AdaptiveQuestionSuggestion(BaseModel):
@@ -171,7 +180,7 @@ class VersionRecord(BaseModel):
     note: str = ""
     snapshot: dict[str, Any]
     created_at: str
-    source: Literal["manual", "approved_revision", "verified_decision", "initial"] = "manual"
+    source: Literal["manual", "approved_revision", "verified_decision", "reopened_decision", "initial"] = "manual"
 
 
 class AgentRunRecord(BaseModel):
@@ -249,6 +258,95 @@ class SimulationRecord(BaseModel):
     created_at: str
 
 
+class DiscoveryMessage(BaseModel):
+    id: str
+    role: Literal["assistant", "client"]
+    content: str
+    question_id: str | None = None
+    created_at: str
+
+
+class DiscoverySessionRecord(BaseModel):
+    id: str
+    token_hash: str
+    token_hint: str
+    client_label: str = "Client"
+    created_at: str
+    expires_at: str
+    revoked_at: str | None = None
+    active_question_id: str | None = None
+    asked_question_ids: list[str] = Field(default_factory=list)
+    follow_up_count: int = 0
+    completed: bool = False
+    messages: list[DiscoveryMessage] = Field(default_factory=list)
+    flags: list[str] = Field(default_factory=list)
+
+
+class DiscoverySessionCreateRequest(BaseModel):
+    client_label: str = Field(default="Client", max_length=100)
+    expires_in_hours: int = Field(default=72, ge=1, le=720)
+    question_id: str | None = Field(default=None, max_length=100)
+
+
+class DiscoveryAnswerRequest(BaseModel):
+    answer: str = Field(min_length=5, max_length=6000)
+
+
+class ScopeChangeItem(BaseModel):
+    kind: Literal["added", "modified", "removed"]
+    incoming_text: str
+    previous_text: str = ""
+    matched_requirement_id: str | None = None
+    confidence: float = Field(ge=0, le=1)
+    reason: str = ""
+
+
+class ScopeChangeProposal(BaseModel):
+    id: str
+    source_message: str
+    summary: str
+    changes: list[ScopeChangeItem] = Field(default_factory=list)
+    affected_requirement_ids: list[str] = Field(default_factory=list)
+    impact: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["pending", "approved", "dismissed"] = "pending"
+    baseline_version: int = 0
+    created_at: str
+    reviewed_at: str | None = None
+    review_note: str = ""
+
+
+class ScopeCompareRequest(BaseModel):
+    message: str = Field(min_length=10, max_length=12000)
+
+
+class ScopeChangeReviewRequest(BaseModel):
+    approved: bool
+    note: str = Field(default="", max_length=2000)
+
+
+class ScopeBaseline(BaseModel):
+    version: int = 0
+    updated_at: str = ""
+    requirements: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class CounterfactualChoice(BaseModel):
+    scenario_id: str
+
+
+class CounterfactualCompareRequest(BaseModel):
+    scenario_ids: list[str] = Field(min_length=1, max_length=3)
+
+
+class CounterfactualRunRecord(BaseModel):
+    id: str
+    selected_scenario_ids: list[str]
+    variant_count: int
+    sensitivity: list[dict[str, Any]] = Field(default_factory=list)
+    variants: list[dict[str, Any]] = Field(default_factory=list)
+    created_at: str
+
+
 class ProjectState(BaseModel):
     model_config = ConfigDict(extra="ignore")
     id: str
@@ -271,6 +369,10 @@ class ProjectState(BaseModel):
     agent_runs: list[AgentRunRecord] = Field(default_factory=list)
     communications: list[CommunicationRecord] = Field(default_factory=list)
     simulations: list[SimulationRecord] = Field(default_factory=list)
+    counterfactual_runs: list[CounterfactualRunRecord] = Field(default_factory=list)
+    discovery_sessions: list[DiscoverySessionRecord] = Field(default_factory=list)
+    scope_change_proposals: list[ScopeChangeProposal] = Field(default_factory=list)
+    scope_baseline: ScopeBaseline = Field(default_factory=ScopeBaseline)
     created_at: str
     updated_at: str
     revision: int = 1

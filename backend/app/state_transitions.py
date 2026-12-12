@@ -12,7 +12,9 @@ from .engine import (
     refresh_brief_evidence,
     uid,
 )
-from .schemas import ProjectState, Question, Requirement, ResponseRecord, RevisionProposal
+from .project_intelligence import capture_scope_baseline
+from .schemas import ProjectState, Question, Requirement, ResponseRecord, RevisionProposal, Scenario
+import re
 
 
 def _explicitly_excludes_category(answer: str, category: str) -> bool:
@@ -54,7 +56,18 @@ def refresh_scenario_resolution(state: ProjectState, scenario_ids: set[str] | No
             or question.applicability != "not_applicable" and question.status in {"open", "responded", "deferred"}
             for question in linked
         )
-        scenario.status = "active" if unresolved else "resolved"
+        if scenario.status == "false_positive":
+            continue
+        if unresolved:
+            scenario.status = "active"
+            scenario.residual_severity = max(1, scenario.residual_severity or scenario.severity)
+        elif all(q.status == "not_applicable" for q in linked):
+            scenario.status = "resolved"
+            scenario.residual_severity = 0
+        elif scenario.residual_severity == 0:
+            scenario.status = "resolved"
+        else:
+            scenario.status = "active"
 
 
 def _reconcile_dependent_questions(state: ProjectState, source_question: Question, approved_answer: str) -> None:
@@ -87,17 +100,118 @@ def _reconcile_dependent_questions(state: ProjectState, source_question: Questio
         )
 
 
-def record_pending_response(state: ProjectState, question: Question, text: str, selected_answer: str) -> ResponseRecord:
-    if question.status == "verified":
+
+def _meaning_tokens(value: str) -> set[str]:
+    return {token for token in re.findall(r"[a-z0-9]+", (value or "").lower()) if len(token) > 2}
+
+
+def _selected_branch(question: Question, answer: str, scenario: Scenario) -> str | None:
+    text = (answer or "").lower()
+    category = question.category.lower()
+    if any(term in category for term in ("commerce", "product")):
+        if any(term in text for term in ("browse only", "catalogue only", "catalog only", "offline", "no purchase", "no checkout", "not purchase")):
+            return "a"
+        if any(term in text for term in ("checkout", "purchase online", "buy online", "cart", "online store", "sell online")):
+            return "b"
+    if any(term in category for term in ("payment",)):
+        if any(term in text for term in ("product purchase", "product payment", "products only")):
+            return "a"
+        if any(term in text for term in ("consultation", "booking payment", "both")):
+            return "b"
+    answer_tokens = _meaning_tokens(answer) - {"yes", "no", "only", "both", "please", "want", "need", "should", "would", "like"}
+    if len(answer_tokens) < 2:
+        return None
+    a_tokens = _meaning_tokens(scenario.alternative_a)
+    b_tokens = _meaning_tokens(scenario.alternative_b)
+    a_score = len(answer_tokens & a_tokens) / max(1, len(answer_tokens | a_tokens))
+    b_score = len(answer_tokens & b_tokens) / max(1, len(answer_tokens | b_tokens))
+    if max(a_score, b_score) >= 0.18 and abs(a_score - b_score) >= 0.04:
+        return "a" if a_score > b_score else "b"
+    return None
+
+
+def _add_contextual_follow_up(state: ProjectState, question: Question, answer: str) -> Question | None:
+    """Create at most one deterministic, decision-linked follow-up for a newly selected branch."""
+    category = question.category.lower()
+    text = answer.lower()
+    definition: tuple[str, str, str, int, int] | None = None
+    if any(term in category for term in ("commerce", "product")) and any(term in text for term in ("checkout", "purchase online", "buy online", "cart", "online store")):
+        definition = ("commerce.fulfilment", "How should online product orders be fulfilled after checkout?", "The online purchasing path is selected. Fulfilment rules affect delivery, stock and operational scope.", 4, 3)
+    elif "payment" in category and any(term in text for term in ("consultation", "booking payment", "both")):
+        definition = ("payments.refunds", "What cancellation and refund rules should apply to paid consultations?", "The payment purpose is clarified, but cancellation and refund handling remain separate decisions.", 4, 3)
+    elif "booking" in category and any(term in text for term in ("online", "direct", "slot", "appointment")):
+        definition = ("booking.confirmation", "Should appointments be confirmed immediately or require owner approval?", "The booking path is selected. Confirmation behaviour determines availability and notification workflows.", 3, 2)
+    if not definition:
+        return None
+    key, text_value, context, severity, effort = definition
+    if any(existing.follow_up_key == key for existing in state.questions):
+        return None
+    new_question_id = uid()
+    linked_scenarios: list[str] = []
+    scenario = Scenario(
+        id=uid(), title=f"Unspecified detail: {key.split('.')[-1].replace('_', ' ')}",
+        failure_chain=context, consequence="The selected project path may still require rework if this operational decision is assumed incorrectly.",
+        severity=severity, requirement_ids=[question.requirement_id] if question.requirement_id else [],
+        question_ids=[new_question_id], alternative_a="Use a simple default workflow, subject to client confirmation.",
+        alternative_b="Define a specific operational workflow with explicit rules.",
+        evidence_quote=answer[:500], residual_risk="The operational detail remains open until the client response is reviewed.",
+        created_at=now_iso(),
+    )
+    state.scenarios.append(scenario)
+    linked_scenarios.append(scenario.id)
+    follow_up = Question(
+        id=new_question_id, requirement_id=question.requirement_id, text=text_value, context=context,
+        category=question.category, blocker=True, applicability="applicable",
+        prerequisite_question_ids=[question.id], scenario_ids=linked_scenarios, severity=severity,
+        effort=effort, effort_proposed=effort, generated_follow_up=True, follow_up_key=key,
+    )
+    question.unlocks_question_ids = list(dict.fromkeys([*question.unlocks_question_ids, follow_up.id]))
+    state.questions.append(follow_up)
+    add_activity(state, "Follow-up decision unlocked", text_value, "clarification")
+    return follow_up
+
+
+def _reassess_linked_scenarios(state: ProjectState, question: Question, answer: str) -> None:
+    for scenario in state.scenarios:
+        if question.id not in scenario.question_ids or scenario.status == "false_positive":
+            continue
+        selected = _selected_branch(question, answer, scenario)
+        if selected:
+            scenario.status = "resolved"
+            scenario.residual_severity = 0
+            scenario.resolved_by_question_id = question.id
+            scenario.resolution_basis = f"The reviewed answer selected interpretation {selected.upper()} and resolved the ambiguity represented by this scenario."
+            scenario.residual_risk = "The main interpretation mismatch was resolved. Separate implementation details remain subject to their own decisions."
+        elif len(_meaning_tokens(answer)) >= 4:
+            scenario.status = "active"
+            scenario.residual_severity = max(1, scenario.severity - 1)
+            scenario.resolved_by_question_id = question.id
+            scenario.resolution_basis = "The answer adds detail but does not clearly select one of the represented interpretations. Risk was reduced conservatively, not closed."
+            scenario.residual_risk = "The response was reviewed, but this failure condition remains partially unresolved. Clarify the remaining branch or acceptance condition."
+        else:
+            scenario.status = "active"
+            scenario.residual_severity = scenario.severity
+            scenario.resolved_by_question_id = question.id
+            scenario.resolution_basis = "The answer did not provide enough specific information to close this failure condition."
+            scenario.residual_risk = "The scenario remains active because the verified response did not resolve its underlying uncertainty."
+
+def record_pending_response(
+    state: ProjectState, question: Question, text: str, selected_answer: str,
+    source: str = "workspace", stakeholder_label: str = "", source_session_id: str | None = None,
+) -> ResponseRecord:
+    if question.status == "verified" and source != "discovery_link":
         raise ValueError("Reopen the verified decision before recording a replacement response.")
     response = ResponseRecord(
         id=uid(), question_id=question.id, text=text.strip(),
         selected_answer=selected_answer.strip(), status="pending_review", created_at=now_iso(),
+        source=source if source in {"workspace", "discovery_link"} else "workspace",
+        stakeholder_label=stakeholder_label.strip()[:100], source_session_id=source_session_id,
     )
     state.responses.insert(0, response)
-    question.status = "responded"
-    question.response_text = response.text
-    question.selected_answer = response.selected_answer
+    if question.status != "verified":
+        question.status = "responded"
+        question.response_text = response.text
+        question.selected_answer = response.selected_answer
     add_activity(state, "Client response recorded", f"Response captured for: {question.text}", "response")
     return response
 
@@ -116,9 +230,17 @@ def review_client_response(
     response.reviewed_at = now_iso()
     if not approved:
         response.status = "rejected"
-        question.status = "open"
-        question.response_text = ""
-        question.selected_answer = ""
+        if question.status != "verified":
+            remaining = [item for item in state.responses if item.question_id == question.id and item.id != response.id and item.status == "pending_review"]
+            if remaining:
+                latest = max(remaining, key=lambda item: item.created_at)
+                question.status = "responded"
+                question.response_text = latest.text
+                question.selected_answer = latest.selected_answer
+            else:
+                question.status = "open"
+                question.response_text = ""
+                question.selected_answer = ""
         add_activity(state, "Response returned for clarification", "The submitted response was not accepted as a verified decision.", "response")
         return None
 
@@ -160,13 +282,9 @@ def review_client_response(
         state.requirements.append(target)
         question.requirement_id = target.id
 
-    related_scenario_ids = {
-        scenario.id for scenario in state.scenarios
-        if question.id in scenario.question_ids or scenario.id in question.scenario_ids
-    }
-    for scenario in state.scenarios:
-        if scenario.id in related_scenario_ids:
-            scenario.residual_risk = scenario.residual_risk or "Review remaining implementation detail during delivery planning."
+    related_scenario_ids = set(question.scenario_ids) | {s.id for s in state.scenarios if question.id in s.question_ids}
+    _reassess_linked_scenarios(state, question, answer)
+    _add_contextual_follow_up(state, question, answer)
 
     _reconcile_dependent_questions(state, question, answer)
     refresh_scenario_resolution(state, related_scenario_ids)
@@ -208,7 +326,14 @@ def reopen_verified_decision(state: ProjectState, question: Question) -> None:
     for scenario in state.scenarios:
         if question.id in scenario.question_ids:
             scenario.status = "active"
+            scenario.residual_severity = scenario.severity
+            scenario.resolved_by_question_id = None
+            scenario.resolution_basis = "The linked decision was reopened; the original risk is active again."
     refresh_brief_evidence(state)
+    # A reopened decision is no longer part of the approved baseline. Future scope-drift
+    # comparisons must use the rolled-back scope, not the previous approved snapshot.
+    capture_scope_baseline(state)
+    make_version(state, "Decision reopened", f"Reopened {question.category.lower()} decision and returned affected scope to review.", "reopened_decision")
     add_activity(state, "Decision reopened", f"{question.category} needs fresh confirmation. Downstream checks have been reopened.", "reopened")
 
 
@@ -244,3 +369,12 @@ def review_scope_revision(state: ProjectState, proposal: RevisionProposal, appro
     refresh_brief_evidence(state)
     make_version(state, "Approved brief revision", note or proposal.title, "approved_revision")
     add_activity(state, "Brief revision approved", note or proposal.title, "revision")
+
+
+def review_scope_revision_with_memory(
+    state: ProjectState, proposal: RevisionProposal, approved: bool, note: str
+) -> None:
+    """Apply a brief revision and keep the approved-scope baseline in sync."""
+    review_scope_revision(state, proposal, approved, note)
+    if approved:
+        capture_scope_baseline(state)

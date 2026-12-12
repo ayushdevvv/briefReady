@@ -8,7 +8,7 @@ import {
   ListChecks, LockKeyhole, Menu, MoreHorizontal, Network, Plus, RefreshCw,
   RotateCcw, Search, Send, Settings2, ShieldAlert, ShieldCheck, SlidersHorizontal,
   Sparkles, Target, Trash2, UserRound, Users, WandSparkles, X, Zap, MessageSquare,
-  Mail, LogIn, UserPlus, LogOut, Globe2, ClipboardList,
+  Mail, LogIn, UserPlus, LogOut, Globe2, ClipboardList, History, Link2, RotateCw, GitMerge,
   type LucideIcon,
 } from 'lucide-react'
 import { api, getAuthToken, setAuthToken } from './api'
@@ -23,7 +23,7 @@ import type {
 } from './types'
 
 
-type Page = 'overview' | 'analyse' | 'whatif' | 'premortem' | 'clarification' | 'communication' | 'review' | 'assurance' | 'settings'
+type Page = 'overview' | 'analyse' | 'whatif' | 'premortem' | 'clarification' | 'communication' | 'review' | 'memory' | 'assurance' | 'settings'
 
 const navItems: { id: Page; label: string; icon: LucideIcon; section?: string }[] = [
   { id: 'overview', label: 'Overview', icon: BriefcaseBusiness },
@@ -32,6 +32,7 @@ const navItems: { id: Page; label: string; icon: LucideIcon; section?: string }[
   { id: 'premortem', label: 'Pre-mortem lab', icon: ShieldAlert },
   { id: 'clarification', label: 'Clarifications', icon: MessageSquare },
   { id: 'communication', label: 'Client messages', icon: Mail },
+  { id: 'memory', label: 'Project memory', icon: History },
   { id: 'assurance', label: 'Scope & brief', icon: ClipboardCheck },
   { id: 'review', label: 'Research arena', icon: Sparkles },
   { id: 'settings', label: 'Settings', icon: Settings2, section: 'Account' },
@@ -349,7 +350,62 @@ function PremortemPage({ project, onReviewScenario }: { project: ProjectState; o
   </div>
 }
 
-function WhatIfPage({ project, onSimulate }: { project: ProjectState; onSimulate: (scenarioId: string, path: 'a' | 'b', answer: string) => Promise<any> }) {
+function MultiBranchPanel({ project, onCompare, busy }: { project: ProjectState; onCompare: (scenarioIds: string[]) => Promise<any>; busy: boolean }) {
+  const activeScenarios = project.scenarios.filter((item) => item.status === 'active')
+  const [selectedIds, setSelectedIds] = useState<string[]>(activeScenarios.slice(0, 2).map((item) => item.id))
+  const [run, setRun] = useState(project.counterfactual_runs?.[0] || null)
+  const [running, setRunning] = useState(false)
+  useEffect(() => {
+    setSelectedIds(project.scenarios.filter((item) => item.status === 'active').slice(0, 2).map((item) => item.id))
+    setRun(project.counterfactual_runs?.[0] || null)
+  }, [project.id])
+  useEffect(() => {
+    const activeIds = new Set(activeScenarios.map((item) => item.id))
+    setSelectedIds((current) => {
+      const valid = current.filter((id) => activeIds.has(id)).slice(0, 3)
+      return valid.length ? valid : activeScenarios.slice(0, 2).map((item) => item.id)
+    })
+  }, [project.scenarios])
+  useEffect(() => { if (project.counterfactual_runs?.[0]) setRun(project.counterfactual_runs[0]) }, [project.counterfactual_runs])
+  const toggle = (id: string) => setSelectedIds((current) => current.includes(id) ? current.filter((item) => item !== id) : current.length >= 3 ? current : [...current, id])
+  const compare = async () => {
+    if (!selectedIds.length) return
+    setRunning(true)
+    try {
+      const result = await onCompare(selectedIds)
+      if (result?.run) setRun(result.run)
+    } finally { setRunning(false) }
+  }
+  return <section className="multi-branch-section">
+    <div className="scenario-section-heading"><div><span className="eyebrow">COMBINED PROJECT VARIANTS</span><h2>What happens when decisions interact?</h2><p>Choose up to three active risks. BriefReady will compare every A/B combination without changing the approved scope.</p></div><span className="micro-label">Up to 8 variants</span></div>
+    <div className="multi-branch-picker">
+      {activeScenarios.map((item) => <label className={cn('multi-branch-choice', selectedIds.includes(item.id) && 'selected')} key={item.id}>
+        <input type="checkbox" checked={selectedIds.includes(item.id)} onChange={() => toggle(item.id)} disabled={!selectedIds.includes(item.id) && selectedIds.length >= 3}/>
+        <span><strong>{item.title}</strong><small>Severity {item.residual_severity ?? item.severity}/5 · {item.question_ids.length} linked decisions</small></span>
+      </label>)}
+      {!activeScenarios.length && <p className="muted">There are no active scenarios to combine.</p>}
+    </div>
+    <div className="multi-branch-actions"><span>{selectedIds.length} of 3 scenarios selected · {2 ** selectedIds.length} possible variants</span><Button icon={GitMerge} onClick={() => void compare()} disabled={busy || running || selectedIds.length === 0}>{running ? 'Comparing variants' : 'Compare combined scenarios'}</Button></div>
+    {run && <div className="multi-branch-results">
+      <div className="multi-branch-results-head"><div><span className="eyebrow">SAVED COMPARISON</span><h3>{run.variant_count} project variants</h3><p>Compared {run.selected_scenario_ids.length} interacting decisions · {formatDate(run.created_at)}</p></div><StatusPill status="ai_proposed"/></div>
+      {!!run.sensitivity?.length && <Card><h3>Decision sensitivity</h3><p className="muted">Largest modelled change when one decision flips and the others stay fixed.</p>{run.sensitivity.map(item => <div className="simulation-history-row" key={item.scenario_id}><strong>{item.title}</strong><span>{item.max_effort_delta}h effort difference · {item.max_risk_delta} risk points</span></div>)}</Card>}
+      <div className="multi-variant-grid">{run.variants.map((variant, index) => <article className="multi-variant-card" key={variant.id}>
+        <div className="multi-variant-head"><span>VARIANT {String(index + 1).padStart(2, '0')}</span><strong>{variant.risk_exposure} risk points</strong></div>
+        <h4>{variant.label}</h4>
+        <div className="multi-variant-metrics"><div><small>Indicative effort</small><strong>{variant.effort_low_hours}–{variant.effort_high_hours}h</strong></div><div><small>Open decisions</small><strong>{variant.unresolved_questions}</strong></div><div><small>Interactions</small><strong>{variant.interaction_risk_points}</strong></div></div>
+        <div className="multi-variant-choices">{variant.choices.map((choice) => <div key={choice.scenario_id}><span className={choice.path === 'a' ? 'variant-path-a' : 'variant-path-b'}>{choice.path.toUpperCase()}</span><p><strong>{choice.scenario_title}</strong>{choice.interpretation}</p></div>)}</div>
+        {variant.affected_deliverables.length > 0 && <div className="multi-variant-deliverables"><small>AFFECTED DELIVERABLES</small><p>{variant.affected_deliverables.join(' · ')}</p></div>}
+        {variant.deliverables_added.length > 0 && <div className="multi-variant-delta added"><Plus size={12}/>{variant.deliverables_added.join(', ')}</div>}
+        {variant.deliverables_removed.length > 0 && <div className="multi-variant-delta removed"><X size={12}/>{variant.deliverables_removed.join(', ')}</div>}
+        {!!variant.dependency_effects?.length && <div className="multi-variant-deliverables"><small>DOWNSTREAM DECISIONS</small><p>{variant.dependency_effects.join(" · ")}</p></div>}
+        {variant.interaction_notes.length > 0 && <div className="multi-variant-interactions"><AlertTriangle size={13}/><span>{variant.interaction_notes.join(' ')}</span></div>}
+      </article>)}</div>
+      <p className="helper-text">Risk points are summed severity indicators, not probabilities. Effort ranges are indicative planning estimates, not quotations. These variants are hypothetical.</p>
+    </div>}
+  </section>
+}
+
+function WhatIfPage({ project, onSimulate, onCompare, busy }: { project: ProjectState; onSimulate: (scenarioId: string, path: 'a' | 'b', answer: string) => Promise<any>; onCompare: (scenarioIds: string[]) => Promise<any>; busy: boolean }) {
   const [selectedScenarioId, setSelectedScenarioId] = useState(project.scenarios[0]?.id || null)
   const [selectedPath, setSelectedPath] = useState<'a' | 'b'>('a')
   const [answer, setAnswer] = useState('')
@@ -399,18 +455,44 @@ function WhatIfPage({ project, onSimulate }: { project: ProjectState; onSimulate
       <Card padding="lg"><div className="eyebrow">HOW TO READ THESE NUMBERS</div><div className="simulation-assumptions">{assumptions.map((item, index) => <p key={index}><Info size={13}/>{item}</p>)}</div></Card>
     </section>}
     {selectedScenario && <Card padding="lg" className="whatif-3d-card"><div className="card-heading"><div><div className="eyebrow">INTERACTIVE 3D MAP</div><h2>Explore both interpretations in space</h2><p className="muted">Drag to rotate, scroll to zoom, click a node to switch path, double-click to reset.</p></div></div><ScopeSimulationVisual scenario={selectedScenario} project={project} selectedPath={selectedPath} previewActive={Boolean(simulation)} onSelectPath={(path) => { if (path !== selectedPath) { setSelectedPath(path); setSimulation(null) } }}/></Card>}
+    <MultiBranchPanel project={project} onCompare={onCompare} busy={busy}/>
     {project.simulations?.length > 0 && <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">SAVED EXPLORATIONS</div><h2>Recent what-if runs</h2></div><span className="micro-label">{project.simulations.length} saved</span></div><div className="simulation-history-list">{project.simulations.slice(0, 8).map((item) => <div className="simulation-history-row" key={item.id}><div><strong>{item.label}</strong><span>{formatDate(item.created_at)} · Path {item.path.toUpperCase()}</span></div><strong>{item.metrics.planning_effort_low_hours}–{item.metrics.planning_effort_high_hours}h</strong></div>)}</div></Card>}
     <div className="bottom-trust"><ShieldCheck size={15}/> Simulations are saved for reference only. They never update confirmed scope, client decisions or readiness gates.</div>
   </div>
 }
 
-function CommunicationPage({ project, onDraft, onSaveDraft, onExtract, onVerify, onReject, busy }: {
+function DiscoveryInvitePanel({ project, onCreate, onRevoke, busy }: { project: ProjectState; onCreate: (label: string, hours: number, questionId?: string) => Promise<any>; onRevoke: (sessionId: string) => Promise<void>; busy: boolean }) {
+  const [clientLabel, setClientLabel] = useState('Client')
+  const [expiry, setExpiry] = useState('72')
+  const [targetQuestionId, setTargetQuestionId] = useState('')
+  const [newLink, setNewLink] = useState('')
+  const [copyState, setCopyState] = useState(false)
+  const sessions = project.discovery_sessions || []
+  const create = async () => {
+    const result = await onCreate(clientLabel, Number(expiry), targetQuestionId || undefined)
+    if (result?.share_path) setNewLink(`${window.location.origin}${result.share_path}`)
+  }
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(newLink); setCopyState(true); window.setTimeout(() => setCopyState(false), 1500) } catch { setCopyState(false) }
+  }
+  return <Card padding="lg" className="discovery-invite-panel">
+    <div className="card-heading"><div><div className="eyebrow">ADAPTIVE CLIENT DISCOVERY</div><h2>Invite a client to clarify the brief</h2><p>Create a private conversation link. The client can answer without creating an account.</p></div><span className="communication-icon"><Users size={18}/></span></div>
+    <div className="discovery-invite-form"><div className="form-field"><label htmlFor="discovery-client-label">Client or stakeholder label</label><input id="discovery-client-label" className="text-input" value={clientLabel} onChange={(event) => setClientLabel(event.target.value)} placeholder="Client" maxLength={100}/></div><div className="form-field"><label htmlFor="discovery-target-question">Conversation focus</label><select id="discovery-target-question" className="text-input" value={targetQuestionId} onChange={(event) => setTargetQuestionId(event.target.value)}><option value="">Next priority decision</option>{project.questions.filter((question) => ['open', 'responded'].includes(question.status) && question.applicability !== 'not_applicable' && question.prerequisite_question_ids.every((id) => project.questions.some((item) => item.id === id && item.status === 'verified'))).map((question) => <option key={question.id} value={question.id}>{question.category}: {question.text}</option>)}</select><small>Choose a specific decision when collecting input from multiple stakeholders.</small></div><div className="form-field"><label htmlFor="discovery-expiry">Link expiry</label><select id="discovery-expiry" className="text-input" value={expiry} onChange={(event) => setExpiry(event.target.value)}><option value="24">24 hours</option><option value="72">3 days</option><option value="168">7 days</option><option value="720">30 days</option></select></div><Button icon={Link2} onClick={() => void create()} disabled={busy || !project.analysed || !project.questions.some(q => q.status === "open" || q.status === "responded")}>Create discovery link</Button></div>
+    {newLink && <div className="discovery-created-link"><div><strong>Share this private link</strong><span>The full link is shown only now. Create a new link if you lose it.</span><code>{newLink}</code></div><Button icon={copyState ? Check : Copy} variant="secondary" onClick={() => void copy()}>{copyState ? 'Copied' : 'Copy link'}</Button></div>}
+    <div className="discovery-session-list"><div className="discovery-session-heading"><strong>Recent client sessions</strong><span>{sessions.length} saved</span></div>{sessions.length ? sessions.slice(0,8).map((session) => <div className="discovery-session-row" key={session.id}><div className="discovery-session-avatar">{session.client_label.slice(0,1).toUpperCase()}</div><div className="discovery-session-copy"><strong>{session.client_label}</strong><span>{session.messages?.length || session.turn_count || 0} conversation turns · Expires {formatDate(session.expires_at)}</span>{session.flags?.length ? <small>{session.flags.length} response consistency flag(s) for review</small> : null}</div><StatusPill status={session.revoked_at ? 'dismissed' : session.completed ? 'resolved' : 'open'} compact/>{!session.revoked_at && !session.completed && <Button size="sm" variant="ghost" onClick={() => void onRevoke(session.id)} disabled={busy}>Revoke</Button>}</div>) : <p className="muted">No client discovery sessions yet.</p>}</div>
+    <p className="helper-text">Client answers are saved for owner review. They do not become verified decisions automatically. Share links are access credentials, so send them only to the intended stakeholder.</p>
+  </Card>
+}
+
+function CommunicationPage({ project, onDraft, onSaveDraft, onExtract, onVerify, onReject, onCreateDiscovery, onRevokeDiscovery, busy }: {
   project: ProjectState
   onDraft: (introduction: string) => Promise<any>
   onSaveDraft: (messageId: string, content: string) => Promise<boolean>
   onExtract: (message: string) => Promise<any>
   onVerify: (questionId: string, responseId: string, answer: string) => Promise<void>
   onReject: (questionId: string, responseId: string) => Promise<void>
+  onCreateDiscovery: (label: string, hours: number, questionId?: string) => Promise<any>
+  onRevokeDiscovery: (sessionId: string) => Promise<void>
   busy: boolean
 }) {
   const [introduction, setIntroduction] = useState('')
@@ -442,7 +524,8 @@ function CommunicationPage({ project, onDraft, onSaveDraft, onExtract, onVerify,
   }
   const pendingCount = project.responses.filter((item) => item.status === 'pending_review').length
   return <div className="page-content communication-page">
-    <SectionHeading eyebrow="CLIENT COMMUNICATION" title="Turn open decisions into clear conversations" description="Prepare a focused message for your client, then bring their reply back for structured human review."/>
+    <SectionHeading eyebrow="CLIENT COMMUNICATION" title="Turn open decisions into clear conversations" description="Invite a client into a guided clarification session, or prepare a message and review a reply yourself."/>
+    <DiscoveryInvitePanel project={project} onCreate={onCreateDiscovery} onRevoke={onRevokeDiscovery} busy={busy}/>
     <div className="communication-grid">
       <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">OUTGOING MESSAGE</div><h2>Ask the right questions</h2><p>Build a client-ready message from the unresolved decisions in this project.</p></div><span className="communication-icon"><Mail size={18}/></span></div><div className="form-field"><label htmlFor="message-intro">Personal introduction (optional)</label><textarea id="message-intro" className="text-area" rows={2} value={introduction} onChange={(event) => setIntroduction(event.target.value)} placeholder="Hi, thanks for sharing the project details..."/></div><Button icon={WandSparkles} onClick={() => void makeDraft()} disabled={busy || !project.questions.some((q) => !['verified','not_applicable'].includes(q.status))}>Prepare client message</Button>{draft && <div className="communication-draft"><div className="draft-toolbar"><span>EDITABLE MESSAGE</span><div className="draft-toolbar-actions"><Button size="sm" variant="secondary" onClick={() => void saveDraft()} disabled={!draftId || !draftDirty || busy}>Save edits</Button><Button size="sm" variant="secondary" icon={copyState ? Check : Copy} onClick={() => void copyDraft()}>{copyState ? 'Copied' : 'Copy message'}</Button></div></div><textarea className="text-area message-editor" value={draft} onChange={(event) => { setDraft(event.target.value); setDraftDirty(true) }} rows={12}/><p className="helper-text">{draftDirty ? 'Edits are not saved yet.' : 'Saved draft. Edit the message before sending it through your usual email or chat app.'}</p></div>}</Card>
       <Card padding="lg"><div className="card-heading"><div><div className="eyebrow">INCOMING REPLY</div><h2>Understand what the client answered</h2><p>Paste a reply. Possible decisions will be matched to existing questions and kept unverified until you approve them.</p></div><span className="communication-icon"><MessageSquare size={18}/></span></div><textarea className="text-area reply-editor" rows={8} value={reply} onChange={(event) => setReply(event.target.value)} placeholder="Paste the client's email or chat reply here..."/><Button icon={Sparkles} onClick={() => void parseReply()} disabled={busy || reply.trim().length < 5}>Extract possible decisions</Button>{extractSummary && <div className="extraction-summary"><Info size={14}/>{extractSummary}</div>}{matches.length > 0 && <div className="extracted-decision-list">{matches.map((match) => <div className="extracted-decision" key={match.response_id}><div className="extracted-confidence"><strong>{Math.round(match.confidence * 100)}%</strong><span>match confidence</span></div><div className="extracted-copy"><strong>{match.question}</strong><p>{match.suggested_answer}</p><small>{match.reason}</small></div><div className="extracted-actions"><Button size="sm" onClick={() => void reviewMatch(match, true)} disabled={pendingReview === match.response_id || busy}>Verify</Button><Button size="sm" variant="ghost" onClick={() => void reviewMatch(match, false)} disabled={pendingReview === match.response_id || busy}>Return</Button></div></div>)}</div>}</Card>
@@ -477,6 +560,57 @@ function DeeperReviewPage({ project, onRun, onReview, busy }: { project: Project
         : ['Review step', 'This part of the review has been completed.']
       return <div className="review-stage" key={`${item.id}-${stage.id || index}`}><span>{String(index + 1).padStart(2, '0')}</span><strong>{customerStage[0]}</strong><small>{customerStage[1]}</small></div>
     })}</div><div className="review-result-grid"><div><h3>Potential risks</h3>{item.risks.length ? item.risks.slice(0, 5).map((risk, i) => <div className="review-result-row" key={i}><AlertTriangle size={14}/><span><strong>{risk.title || 'Potential issue'}</strong><small>{risk.consequence || risk.failure_chain || ''}</small></span></div>) : <p className="muted">No additional risks proposed.</p>}</div><div><h3>Suggested next steps</h3>{item.recommended_actions.length ? item.recommended_actions.slice(0, 5).map((action, i) => <div className="review-result-row" key={i}><CheckCircle2 size={14}/><span><strong>{action.title || 'Suggested action'}</strong><small>{action.detail || ''}</small></span></div>) : <p className="muted">No actions proposed.</p>}</div></div>{item.sources.length > 0 && <div className="review-source-list"><h3>Public references</h3>{item.sources.slice(0, 6).map((source, i) => <a key={i} href={source.url} target="_blank" rel="noreferrer"><ExternalLink size={13}/><span>{source.title || source.url}</span></a>)}</div>}{item.review_status === 'pending' && <div className="review-decision-panel"><label className="field-label">Review note (optional)</label><input className="text-input" value={reviewNote[item.id] || ''} onChange={(event) => setReviewNote((value) => ({ ...value, [item.id]: event.target.value }))} placeholder="What should be kept or ignored?"/><div className="review-decision-actions"><Button size="sm" onClick={() => void onReview(item.id, 'reviewed', reviewNote[item.id] || '')} disabled={busy}>Mark reviewed</Button><Button size="sm" variant="secondary" onClick={() => void onReview(item.id, 'dismissed', reviewNote[item.id] || '')} disabled={busy}>Dismiss suggestions</Button></div></div>}{item.review_note && <p className="helper-text">Review note: {item.review_note}</p>}</Card>)}</div> : <EmptyState icon={Sparkles} title="No deeper reviews yet" detail="Run a focused review to get additional risks, recommendations and public references tied to this project."/>}
+  </div>
+}
+
+function ProjectMemoryPage({ project, onCompare, onReview, busy }: { project: ProjectState; onCompare: (message: string) => Promise<any>; onReview: (proposalId: string, approved: boolean, note: string) => Promise<void>; busy: boolean }) {
+  const [message, setMessage] = useState('')
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({})
+  const [comparing, setComparing] = useState(false)
+  const compare = async () => {
+    if (message.trim().length < 10) return
+    setComparing(true)
+    try {
+      const result = await onCompare(message.trim())
+      if (result?.proposal) setMessage('')
+    } finally { setComparing(false) }
+  }
+  const baseline = project.scope_baseline
+  const proposals = project.scope_change_proposals || []
+  const pending = proposals.filter((item) => item.status === 'pending')
+  const activeRequirements = project.requirements.filter((item) => item.scope_status === 'active' && item.status === 'confirmed')
+  const timeline = [
+    ...(project.versions || []).map((item) => ({ id: `v-${item.id}`, title: item.label, detail: item.note, at: item.created_at, kind: 'version' as const })),
+    ...(project.activities || []).filter((item) => ['scope_change', 'discovery', 'brief', 'verified_decision'].includes(item.type)).map((item) => ({ id: `a-${item.id}`, title: item.title, detail: item.detail, at: item.created_at, kind: 'activity' as const })),
+  ].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 12)
+  return <div className="page-content project-memory-page">
+    <SectionHeading eyebrow="PROJECT MEMORY" title="Keep the agreed scope connected" description="Compare new client messages with the approved baseline, review changes and preserve how the project evolves." action={<span className="sandbox-tag">Human-approved changes</span>}/>
+    <div className="memory-overview-grid">
+      <div className="memory-overview-card"><span>APPROVED BASELINE</span><strong>v{baseline?.version || 0}</strong><small>{baseline?.updated_at ? `Updated ${formatDate(baseline.updated_at)}` : 'Captured after analysis'}</small></div>
+      <div className="memory-overview-card"><span>CONFIRMED REQUIREMENTS</span><strong>{baseline?.requirements?.length ?? activeRequirements.length}</strong><small>Preserved in the current baseline</small></div>
+      <div className="memory-overview-card"><span>PENDING CHANGE REVIEWS</span><strong>{pending.length}</strong><small>Require your approval before applying</small></div>
+      <div className="memory-overview-card"><span>RECORDED VERSIONS</span><strong>{project.versions?.length || 0}</strong><small>Previous approved snapshots</small></div>
+    </div>
+    <Card padding="lg" className="memory-compare-card">
+      <div className="card-heading"><div><div className="eyebrow">CHECK A NEW CLIENT MESSAGE</div><h2>Did the project scope change?</h2><p>Paste a new request, email or message. BriefReady will compare it with the last approved baseline.</p></div><span className="communication-icon"><GitCompareArrows size={18}/></span></div>
+      <textarea className="text-area memory-message-input" rows={5} value={message} onChange={(event) => setMessage(event.target.value)} placeholder={'Example: We no longer need the appointment calendar. Also add order tracking so customers can see delivery status.'}/>
+      <div className="memory-compare-actions"><span>Only a proposal is created. No project requirement changes until you approve it.</span><Button icon={GitCompareArrows} onClick={() => void compare()} disabled={busy || comparing || message.trim().length < 10}>{comparing ? 'Comparing with baseline' : 'Compare with approved scope'}</Button></div>
+    </Card>
+    <section className="memory-proposals-section"><div className="scenario-section-heading"><div><span className="eyebrow">CHANGE REVIEW</span><h2>Scope change proposals</h2><p>Inspect every detected addition, modification or removal before applying it.</p></div><span className="micro-label">{proposals.length} saved</span></div>
+      {proposals.length ? <div className="memory-proposal-list">{proposals.map((proposal) => <Card padding="lg" className="memory-proposal-card" key={proposal.id}>
+        <div className="memory-proposal-head"><div><span className="eyebrow">BASELINE v{proposal.baseline_version} · {formatDate(proposal.created_at)}</span><h3>{proposal.summary}</h3></div><StatusPill status={proposal.status}/></div>
+        <p className="memory-source-message">“{proposal.source_message}”</p>
+        <div className="memory-change-list">{proposal.changes.map((change, index) => <div className="memory-change-item" key={`${proposal.id}-${index}`}>
+          <div className={`memory-change-kind ${change.kind}`}>{change.kind === 'added' ? <Plus size={14}/> : change.kind === 'removed' ? <X size={14}/> : <RefreshCw size={14}/>} {change.kind}</div>
+          <div className="memory-change-copy">{change.previous_text && <div><small>PREVIOUS APPROVED SCOPE</small><p>{change.previous_text}</p></div>}<div><small>INCOMING CLIENT REQUEST</small><p>{change.incoming_text}</p></div><span>{Math.round(change.confidence * 100)}% match confidence · {change.reason}</span></div>
+        </div>)}</div>
+        {proposal.impact && <div className="memory-change-list"><h4>Projected change impact</h4><p>{proposal.impact.effort_low_hours}–{proposal.impact.effort_high_hours}h indicative review effort · {proposal.impact.risk_points} affected risk points</p>{(["requirements", "decisions", "scenarios", "deliverables"] as const).map(key => <div key={key}><strong>{key}</strong><p>{proposal.impact?.[key]?.join(" · ") || "No linked items"}</p></div>)}</div>}
+        {proposal.status === 'pending' && <div className="memory-review-actions"><input className="text-input" value={reviewNotes[proposal.id] || ''} onChange={(event) => setReviewNotes((current) => ({ ...current, [proposal.id]: event.target.value }))} placeholder="Review note (optional)"/><Button variant="secondary" onClick={() => void onReview(proposal.id, false, reviewNotes[proposal.id] || '')} disabled={busy}>Dismiss</Button><Button icon={CheckCheck} onClick={() => void onReview(proposal.id, true, reviewNotes[proposal.id] || '')} disabled={busy}>Approve scope changes</Button></div>}
+        {proposal.review_note && <p className="helper-text">Review note: {proposal.review_note}</p>}
+      </Card>)}</div> : <EmptyState icon={GitCompareArrows} title="No scope changes detected yet" detail="Paste a new client message above to compare it with the approved project baseline."/>}
+    </section>
+    <Card padding="lg" className="memory-timeline-card"><div className="card-heading"><div><div className="eyebrow">PROJECT HISTORY</div><h2>Decisions and versions</h2><p>Important project events stay connected to the saved history.</p></div><span className="communication-icon"><History size={18}/></span></div>{timeline.length ? <div className="memory-timeline">{timeline.map((item) => <div className="memory-timeline-item" key={item.id}><span className={`memory-timeline-dot ${item.kind}`}/><div><strong>{item.title}</strong><p>{item.detail}</p><small>{formatDate(item.at)}</small></div></div>)}</div> : <p className="muted">Project versions and reviewed changes will appear here.</p>}</Card>
+    <div className="bottom-trust"><ShieldCheck size={15}/> A detected change is only a proposal. The previous approved baseline remains intact until you approve a revision.</div>
   </div>
 }
 
@@ -519,7 +653,7 @@ function QuestionResponseEditor({ question, responses, onRecord, onVerify, onRej
     <div className="question-card-main"><div className="question-rank">{question.rank ? String(question.rank).padStart(2, '0') : <Clock3 size={15} />}</div><div className="question-content"><div className="question-tags"><span className={cn('priority-tag', question.blocker ? 'priority-blocker' : !question.prerequisites_met ? 'priority-dependency' : question.rank === null && question.status !== 'verified' ? 'priority-deferred' : 'priority-scored')}>{question.blocker ? 'Mandatory blocker' : !question.prerequisites_met ? 'Waiting on prerequisite' : question.rank === null && question.status !== 'verified' ? 'Deferred by ranking' : `Priority ${question.priority.toFixed(2)}`}</span><span>{question.category}</span>{question.status === 'responded' && <StatusPill status="responded" compact />}</div><h3>{question.text}</h3><p>{question.context}</p>{question.adaptive_suggestion_id && <div className="adaptive-question-trace"><span>{question.evidence_source === 'client_response' ? 'APPROVED CLIENT EVIDENCE' : 'ORIGINAL REQUEST EVIDENCE'}</span><blockquote>“{question.evidence_quote}”</blockquote><small>{question.adaptive_reason}</small></div>}<div className="question-meta"><span><AlertCircle size={12} /> Severity {question.severity}/5{question.severity_proposed !== question.severity ? ` · proposed ${question.severity_proposed}` : ''}</span><span><Clock3 size={12} /> Answer effort {question.effort}/5{question.effort_proposed !== question.effort ? ` · proposed ${question.effort_proposed}` : ''}</span><span><GitBranch size={12} /> {question.coverage_count} linked risks</span><span>Model confidence {Math.round((question.model_confidence ?? 0.5) * 100)}%</span></div></div><div className="question-actions">{question.status === 'verified' ? <StatusPill status="verified" /> : question.status === 'not_applicable' ? <><StatusPill status="not_applicable" /><Button variant="ghost" size="sm" onClick={() => onRestore(question.id)} disabled={busy}>Restore</Button></> : <><Button variant="secondary" size="sm" onClick={() => setExpanded((value) => !value)}>{question.status === 'responded' ? 'Review response' : expanded ? 'Close' : 'Record response'}</Button>{question.status === 'open' && <Button variant="ghost" size="sm" onClick={() => onNotApplicable(question.id)} disabled={busy}>Not applicable</Button>}</>}<button className="plain-expand" onClick={() => setExpanded((value) => !value)} aria-label="Expand question"><ChevronDown size={16} /></button></div></div>
     {!question.prerequisites_met && <div className="dependency-notice"><LockKeyhole size={13} /> This decision is waiting for a prerequisite answer.</div>}
     {expanded && <div className="question-expanded">
-      {question.status === 'responded' && response?.status === 'pending_review' ? <div className="review-panel"><div className="review-heading"><div><div className="eyebrow">CLIENT RESPONSE</div><h4>Review before changing scope</h4></div><StatusPill status="pending_review" /></div><div className="client-response-quote">“{response.text}”</div><label className="field-label">Verified interpretation</label><input className="text-input" value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Write the exact decision to approve" /><label className="field-label">Reviewer note</label><input className="text-input" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} placeholder="Optional review note" /><div className="expanded-actions"><Button variant="secondary" onClick={() => onReject(response.id)} disabled={busy}>Return for clarification</Button><Button icon={CheckCheck} onClick={() => onVerify(response.id, answer, true)} disabled={busy || !answer.trim()}>Verify decision</Button></div><p className="helper-text">Verification records the response as client evidence and reruns linked scope checks. The brief revision remains subject to review.</p></div> : question.status === 'verified' ? <div className="verified-summary"><BadgeCheck size={17} /><div><strong>Decision verified</strong><p>{question.selected_answer}</p><Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('briefready:reopen', { detail: question.id }))}>Reopen decision</Button></div></div> : question.status === 'not_applicable' ? <div className="verified-summary"><BadgeCheck size={17} /><div><strong>Marked not applicable</strong><p>{question.resolution_note}</p></div></div> : <div className="response-form"><label className="field-label">Client response</label><textarea className="text-area" value={responseText} onChange={(e) => setResponseText(e.target.value)} placeholder="Paste the client's reply or record the decision from a call." /><label className="field-label">Decision to verify</label>{quickOptions[question.category] && <div className="quick-answer-row">{quickOptions[question.category].map((option) => <button className={cn('quick-answer', answer === option && 'selected')} key={option} onClick={() => setAnswer(option)}>{option}</button>)}</div>}<input className="text-input" value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Enter the interpretation that the client confirmed" /><div className="expanded-actions"><span className="helper-text">Saved response requires human review.</span><Button icon={Send} onClick={() => onRecord(responseText, answer)} disabled={busy || !responseText.trim() || !answer.trim()}>Save for review</Button></div></div>}
+      {question.status === 'responded' && response?.status === 'pending_review' ? <div className="review-panel"><div className="review-heading"><div><div className="eyebrow">CLIENT RESPONSE</div><h4>Review before changing scope</h4></div><StatusPill status="pending_review" /></div><div className="client-response-quote">“{response.text}”</div>{response.stakeholder_label && <p className="helper-text">Submitted by {response.stakeholder_label}{response.source === 'discovery_link' ? ' through a client discovery link' : ''}.</p>}<label className="field-label">Verified interpretation</label><input className="text-input" value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Write the exact decision to approve" /><label className="field-label">Reviewer note</label><input className="text-input" value={reviewNote} onChange={(e) => setReviewNote(e.target.value)} placeholder="Optional review note" /><div className="expanded-actions"><Button variant="secondary" onClick={() => onReject(response.id)} disabled={busy}>Return for clarification</Button><Button icon={CheckCheck} onClick={() => onVerify(response.id, answer, true)} disabled={busy || !answer.trim()}>Verify decision</Button></div><p className="helper-text">Verification records the response as client evidence and reruns linked scope checks. The brief revision remains subject to review.</p></div> : question.status === 'verified' ? <div className="verified-summary"><BadgeCheck size={17} /><div><strong>Decision verified</strong><p>{question.selected_answer}</p><Button variant="ghost" size="sm" onClick={() => window.dispatchEvent(new CustomEvent('briefready:reopen', { detail: question.id }))}>Reopen decision</Button></div></div> : question.status === 'not_applicable' ? <div className="verified-summary"><BadgeCheck size={17} /><div><strong>Marked not applicable</strong><p>{question.resolution_note}</p></div></div> : <div className="response-form"><label className="field-label">Client response</label><textarea className="text-area" value={responseText} onChange={(e) => setResponseText(e.target.value)} placeholder="Paste the client's reply or record the decision from a call." /><label className="field-label">Decision to verify</label>{quickOptions[question.category] && <div className="quick-answer-row">{quickOptions[question.category].map((option) => <button className={cn('quick-answer', answer === option && 'selected')} key={option} onClick={() => setAnswer(option)}>{option}</button>)}</div>}<input className="text-input" value={answer} onChange={(e) => setAnswer(e.target.value)} placeholder="Enter the interpretation that the client confirmed" /><div className="expanded-actions"><span className="helper-text">Saved response requires human review.</span><Button icon={Send} onClick={() => onRecord(responseText, answer)} disabled={busy || !responseText.trim() || !answer.trim()}>Save for review</Button></div></div>}
       <div className="priority-explanation"><Lightbulb size={14} /><span>{question.explanation}</span></div>
       {question.scoring_explanation && <div className="question-score-audit"><strong>{question.human_override ? 'Human scoring override' : 'Scoring audit'}</strong><span>{question.scoring_explanation}</span>{question.human_override && <small>{question.severity_override_reason || question.effort_override_reason}</small>}</div>}
     </div>}
@@ -586,6 +720,7 @@ function ClarificationPage({ project, queue, onRecordResponse, onVerify, onRejec
   onAcceptSuggestion: (id: string) => Promise<void>; onDismissSuggestion: (id: string) => Promise<void>; busy: boolean
 }) {
   const [tab, setTab] = useState('queue')
+  const [responseApprovals, setResponseApprovals] = useState<Record<string, string>>({})
   const [filter, setFilter] = useState('all')
   const [effortQuestion, setEffortQuestion] = useState<string | null>(null)
   const [effortValue, setEffortValue] = useState(2)
@@ -629,7 +764,7 @@ function ClarificationPage({ project, queue, onRecordResponse, onVerify, onRejec
     {tab === 'queue' && <div className="clarification-content"><div className="queue-toolbar"><div><h2>Minimum practical clarification set</h2><p>Applicable decisions ranked against uncovered scenarios.</p></div><div className="segmented-filters">{[['all', 'All'], ['blockers', 'Blockers'], ['review', 'For review'], ['deferred', 'Deferred'], ['verified', 'Verified'], ['not_applicable', 'Not applicable']].map(([id, label]) => <button key={id} className={filter === id ? 'active' : ''} onClick={() => setFilter(id)}>{label}</button>)}</div></div>{pendingSuggestions.length > 0 && <section className="adaptive-suggestions-panel"><div className="adaptive-suggestions-heading"><div><div className="eyebrow">ADAPTIVE FOLLOW-UPS</div><h3>New details surfaced by the reviewed answer</h3><p>These are suggestions, not active questions. Review and accept only the follow-ups that belong in the project scope.</p></div><span className="micro-label">{pendingSuggestions.length} awaiting review</span></div><div className="adaptive-suggestion-list">{pendingSuggestions.map((suggestion) => <AdaptiveSuggestionCard key={suggestion.id} suggestion={suggestion} project={project} onAccept={onAcceptSuggestion} onDismiss={onDismissSuggestion} busy={busy} />)}</div></section>}<div className="queue-layout"><div className="question-stack">{filteredQueue.map((q) => <QuestionResponseEditor key={q.id} question={q} responses={project.responses} onRecord={(text, answer) => onRecordResponse(q.id, text, answer)} onVerify={(responseId, answer) => onVerify(q.id, responseId, answer)} onReject={(responseId) => onReject(q.id, responseId)} onNotApplicable={onNotApplicable} onRestore={onRestore} busy={busy} />)}{filteredQueue.length === 0 && <EmptyState icon={CheckCheck} title="No questions in this view" detail="Change the filter or continue to the next stage." />}</div><aside className="queue-sidebar"><Card><div className="eyebrow">EXPLAINABLE PRIORITY</div><h3>Why this order?</h3><p>Each unresolved scenario contributes its severity once. Covered scenarios add no further value to lower ranked questions.</p><div className="formula-box"><span>Marginal weighted risk coverage</span><strong>Σ severity of new risks</strong><i>÷</i><strong>Answer effort</strong></div><div className="score-guide"><strong>Scoring guide</strong><div><span>1</span> Quick fact, no lookup</div><div><span>2</span> Simple known choice</div><div><span>3</span> Check one document or person</div><div><span>4</span> Multi input research or coordination</div><div><span>5</span> Decision maker alignment or formal review</div></div></Card><Card><div className="eyebrow">EFFORT OVERRIDE</div><h3>Reflect the client effort</h3><p>Proposed effort is an estimate. Adjust it when the client needs research or coordination.</p>{project.questions.filter((q) => q.status === 'open').slice(0, 3).map((q) => <button className="effort-row" key={q.id} onClick={() => { setEffortQuestion(q.id); setEffortValue(q.effort); setSeverityValue(q.severity); setEffortReason(q.effort_override_reason || q.severity_override_reason || '') }}><span>{q.category}</span><strong>{q.effort}/5</strong><ChevronRight size={14} /></button>)}</Card></aside></div></div>}
     {tab === 'graph' && <div className="graph-panel"><div className="panel-intro"><div><h2>Conditional decision graph</h2><p>Trace requirements to client decisions, prerequisites and downstream failure scenarios.</p></div><span className="micro-label">{project.questions.length} decisions mapped</span></div><DecisionGraph project={project} /><div className="graph-note"><Info size={14} /> The graph represents the current project state. Hypothetical previews do not create or change nodes.</div></div>}
     {tab === 'impact' && <div className="impact-layout"><Card padding="lg"><div className="eyebrow">CLARIFICATION IMPACT SIMULATOR</div><h2>Explore an answer before recording it</h2><p className="muted">The preview shows likely scope effects without promoting the answer to verified evidence.</p><div className="form-field"><label>Decision</label><select className="text-input" value={previewQuestion} onChange={(e) => { setPreviewQuestion(e.target.value); setPreviewResult(null) }}>{project.questions.map((q) => <option key={q.id} value={q.id}>{q.category}: {q.text}</option>)}</select></div><div className="form-field"><label>Hypothetical answer</label><textarea className="text-area" value={previewAnswer} onChange={(e) => { setPreviewAnswer(e.target.value); setPreviewResult(null) }} placeholder="Enter a possible client answer" /></div><Button icon={Zap} onClick={runImpact} disabled={previewBusy || !previewAnswer.trim()}>{previewBusy ? 'Simulating' : 'Preview impact'}</Button></Card><Card padding="lg"><div className="eyebrow">SIMULATION OUTPUT</div>{previewResult ? <><div className="simulation-result-heading"><Sparkles size={16} /><strong>Hypothetical effect</strong></div>{previewResult.impact.map((item: string, index: number) => <div className="impact-item" key={index}><span>{index + 1}</span>{item}</div>)}<div className="isolated-note"><LockKeyhole size={14} /> This simulation did not change project state.</div></> : <EmptyState icon={Zap} title="No preview generated" detail="Choose a decision, enter an answer and inspect its likely impact." />}</Card></div>}
-    {tab === 'responses' && <div className="response-history"><div className="panel-intro"><div><h2>Client response review</h2><p>Capture the client reply, separate its interpretation and approve it before changing the brief.</p></div><span className="micro-label">{pendingCount} awaiting review</span></div>{project.responses.length ? project.responses.map((response) => { const question = project.questions.find((q) => q.id === response.question_id); return <Card key={response.id} className="response-history-card"><div className="response-history-top"><div><span className="eyebrow">{question?.category || 'Client response'}</span><h3>{question?.text}</h3></div><StatusPill status={response.status} /></div><blockquote>“{response.text}”</blockquote><div className="response-history-bottom"><span>Recorded {formatDate(response.created_at)}</span><span>Interpretation: {response.selected_answer || 'Pending'}</span></div></Card> }) : <EmptyState icon={Users} title="No client replies captured" detail="Record a response from the smart question queue to review it here." />}</div>}
+    {tab === 'responses' && <div className="response-history"><div className="panel-intro"><div><h2>Client response review</h2><p>Compare stakeholder responses and approve the exact interpretation before changing the brief.</p></div><span className="micro-label">{pendingCount} awaiting review</span></div>{project.responses.length ? project.responses.map((response) => { const question = project.questions.find((q) => q.id === response.question_id); const selected = responseApprovals[response.id] ?? response.selected_answer; return <Card key={response.id} className="response-history-card"><div className="response-history-top"><div><span className="eyebrow">{question?.category || 'Client response'}{response.stakeholder_label ? ` · ${response.stakeholder_label}` : ''}</span><h3>{question?.text}</h3></div><StatusPill status={response.status} /></div><blockquote>“{response.text}”</blockquote><div className="response-history-bottom"><span>Recorded {formatDate(response.created_at)}</span><span>Interpretation: {response.selected_answer || 'Pending'}</span></div>{response.status === 'pending_review' && question && <div className="response-review-inline"><label className="field-label" htmlFor={`response-approval-${response.id}`}>Decision to approve</label><input id={`response-approval-${response.id}`} className="text-input" value={selected} onChange={(event) => setResponseApprovals((current) => ({ ...current, [response.id]: event.target.value }))}/><div className="expanded-actions"><Button variant="secondary" onClick={() => void onReject(question.id, response.id)} disabled={busy}>Return for clarification</Button><Button icon={CheckCheck} onClick={() => void onVerify(question.id, response.id, selected)} disabled={busy || !selected.trim()}>Verify this response</Button></div></div>}</Card> }) : <EmptyState icon={Users} title="No client replies captured" detail="Record a response from the smart question queue to review it here." />}</div>}
     {tab === 'history' && <div className="history-panel"><div className="panel-intro"><div><h2>Resolution history</h2><p>Follow decisions, conflicts, reopened questions and reviewed scope changes over time.</p></div><span className="micro-label">{history.length} events</span></div><ActivityList items={history} />{project.questions.filter((q) => q.status === 'verified').length > 0 && <Card><div className="eyebrow">VERIFIED DECISIONS</div>{project.questions.filter((q) => q.status === 'verified').map((q) => <div className="verified-history-row" key={q.id}><BadgeCheck size={15} /><div><strong>{q.category}</strong><span>{q.selected_answer}</span><small>{formatDate(q.verified_at)}</small></div><Button size="sm" variant="ghost" onClick={() => onReopen(q.id)}>Reopen</Button></div>)}</Card>}</div>}
     <Modal open={!!effortQuestion} title="Adjust question scoring" onClose={() => setEffortQuestion(null)}>
       <div className="modal-body"><p className="muted">Keep the model's proposed scores for audit, while recording your final severity and client answer effort. The queue will recalculate using the final values.</p><label className="field-label">Final severity</label><div className="effort-selector">{[1, 2, 3, 4, 5].map((value) => <button key={value} className={severityValue === value ? 'active' : ''} onClick={() => setSeverityValue(value)}>{value}</button>)}</div><label className="field-label">Final answer effort</label><div className="effort-selector">{[1, 2, 3, 4, 5].map((value) => <button key={value} className={effortValue === value ? 'active' : ''} onClick={() => setEffortValue(value)}>{value}</button>)}</div><label className="field-label">Reason for override</label><textarea className="text-area" value={effortReason} onChange={(e) => setEffortReason(e.target.value)} placeholder="Example: requires approval from the finance lead" /><div className="modal-actions"><Button variant="secondary" onClick={() => setEffortQuestion(null)}>Cancel</Button><Button onClick={async () => { if (effortQuestion && effortReason.trim()) { await onEffort(effortQuestion, effortValue, severityValue, effortReason); setEffortQuestion(null) } }} disabled={!effortReason.trim()}>Save scoring</Button></div></div>
@@ -811,6 +946,31 @@ function App() {
       notify(err instanceof Error ? err.message : 'Simulation could not be completed.', 'error')
       return null
     } finally { setBusy(false) }
+  }
+
+  const handleCompareCounterfactual = async (scenarioIds: string[]) => {
+    if (!project) return null
+    return await runAction(() => api.compareCounterfactual(project.id, scenarioIds), 'Combined project variants saved. Confirmed scope is unchanged.')
+  }
+
+  const handleCreateDiscovery = async (label: string, hours: number, questionId?: string) => {
+    if (!project) return null
+    return await runAction(() => api.createDiscoverySession(project.id, label, hours, questionId), 'Client discovery link created.')
+  }
+
+  const handleRevokeDiscovery = async (sessionId: string) => {
+    if (!project) return
+    await runAction(() => api.revokeDiscoverySession(project.id, sessionId), 'Client discovery link revoked.')
+  }
+
+  const handleCompareScopeMessage = async (message: string) => {
+    if (!project) return null
+    return await runAction(() => api.compareScopeMessage(project.id, message), 'Potential scope changes identified. Review each proposal.')
+  }
+
+  const handleReviewScopeChange = async (proposalId: string, approved: boolean, note: string) => {
+    if (!project) return
+    await runAction(() => api.reviewScopeChange(project.id, proposalId, approved, note), approved ? 'Scope changes approved. A new version was saved.' : 'Scope change proposal dismissed.')
   }
 
   const handleDraftClientMessage = async (introduction: string) => {
@@ -1065,10 +1225,11 @@ function App() {
       <div className="workspace-bar"><div className="workspace-bar-left"><span className="workspace-type">{project.project_type}</span><span className="workspace-dot">•</span><span className="workspace-client">{project.client||'No client added'}</span><span className="workspace-dot">•</span><span className="workspace-date">Updated {formatDate(project.updated_at)}</span></div><div className="workspace-bar-right"><span className="revision-label">REV {String(project.revision).padStart(3,'0')}</span><Button variant="secondary" size="sm" icon={Plus} onClick={()=>setNewProjectOpen(true)}>New project</Button></div></div>
       {page==='overview'&&<OverviewPage project={project} readinessData={readinessData} onNavigate={setPage}/>}
       {page==='analyse'&&<AnalysePage project={project} onAnalyse={handleAnalyse} onSaveDraft={handleSaveDraft} onUpdateRequirement={handleRequirementUpdate} onNavigate={setPage} busy={busy} savingDraft={savingDraft}/>}
-      {page==='whatif'&&<WhatIfPage project={project} onSimulate={handleSimulate}/>}
+      {page==='whatif'&&<WhatIfPage project={project} onSimulate={handleSimulate} onCompare={handleCompareCounterfactual} busy={busy}/>}
       {page==='premortem'&&<PremortemPage project={project} onReviewScenario={async(scenarioId,status)=>{await runAction(()=>api.reviewScenario(project.id,scenarioId,status,status==='false_positive'?'Reviewed and excluded from risk ranking.':'Returned to active review.'),status==='false_positive'?'Scenario marked as not relevant.':'Scenario restored to review.')}}/>}
-      {page==='communication'&&<CommunicationPage project={project} onDraft={handleDraftClientMessage} onSaveDraft={handleSaveClientMessage} onExtract={handleExtractClientResponse} onVerify={handleVerify} onReject={handleReject} busy={busy}/>}
+      {page==='communication'&&<CommunicationPage project={project} onDraft={handleDraftClientMessage} onSaveDraft={handleSaveClientMessage} onExtract={handleExtractClientResponse} onVerify={handleVerify} onReject={handleReject} onCreateDiscovery={handleCreateDiscovery} onRevokeDiscovery={handleRevokeDiscovery} busy={busy}/>}
       {page==='review'&&<DeeperReviewPage project={project} onRun={handleAgentRun} onReview={handleAgentReview} busy={busy}/>}
+      {page==='memory'&&<ProjectMemoryPage project={project} onCompare={handleCompareScopeMessage} onReview={handleReviewScopeChange} busy={busy}/>}
       {page==='clarification'&&<ClarificationPage project={project} queue={queue} onRecordResponse={handleRecordResponse} onVerify={handleVerify} onReject={handleReject} onEffort={handleEffort} onPreview={handlePreview} onReopen={async(id)=>{await runAction(()=>api.reopenQuestion(project.id,id),'Decision reopened. Related risks are active again.')}} onNotApplicable={handleNotApplicable} onRestore={handleRestoreQuestion} onAcceptSuggestion={handleAcceptAdaptiveSuggestion} onDismissSuggestion={handleDismissAdaptiveSuggestion} busy={busy}/>}
       {page==='assurance'&&<AssurancePage project={project} readinessData={readinessData} onSaveBrief={handleSaveBrief} onExport={handleExport} onReviewRevision={handleRevisionReview} onSaveVersion={handleSaveVersion} onNavigate={setPage} busy={busy}/>}
       {page==='settings'&&<SettingsPage project={project} onReset={handleReset} onDelete={handleDelete} busy={busy}/>}

@@ -384,11 +384,11 @@ def analyse_rules(state: ProjectState) -> None:
     state.analysis_engine = "rules"
     state.analysis_note = "The request was reviewed. Every source quote is checked before it can enter the brief."
     # Derive a first editable brief without promoting any unresolved suggestion.
-    confirmed = [r for r in requirements if r.status == "confirmed" and r.evidence_state == "source_confirmed"]
+    confirmed = [r for r in requirements if r.scope_status == "active" and r.status == "confirmed" and r.evidence_state == "source_confirmed"]
     state.brief.confirmed_scope = "\n".join(f"• {r.title}: {r.description}" for r in confirmed)
     state.brief.deliverables = [
-        {"id": uid(), "title": r.deliverable or r.title, "status": "confirmed" if r.status == "confirmed" and r.evidence_state == "source_confirmed" else "to_confirm", "requirement_id": r.id, "checked": False}
-        for r in requirements if r.deliverable
+        {"id": uid(), "title": r.deliverable or r.title, "status": "confirmed" if r.scope_status == "active" and r.status == "confirmed" and r.evidence_state == "source_confirmed" else "to_confirm", "requirement_id": r.id, "checked": False}
+        for r in requirements if r.deliverable and r.scope_status == "active"
     ]
     state.brief.pending_decisions = "\n".join(f"• {q.text}" for q in questions)
     state.brief.exclusions = "No unsupported feature or implementation choice is included as confirmed scope."
@@ -397,9 +397,9 @@ def analyse_rules(state: ProjectState) -> None:
 
 
 def refresh_brief_evidence(state: ProjectState) -> None:
-    eligible = [r for r in state.requirements if r.status == "confirmed" and r.evidence_state in {"source_confirmed", "client_verified"}]
+    eligible = [r for r in state.requirements if r.scope_status == "active" and r.status == "confirmed" and r.evidence_state in {"source_confirmed", "client_verified"}]
     not_applicable_requirement_ids = {q.requirement_id for q in state.questions if q.status == "not_applicable" and q.requirement_id}
-    unresolved = [r for r in state.requirements if r not in eligible and r.id not in not_applicable_requirement_ids]
+    unresolved = [r for r in state.requirements if r.scope_status == "active" and r not in eligible and r.id not in not_applicable_requirement_ids]
     state.brief.confirmed_scope = "\n".join(f"{r.title}: {r.description} [Evidence: {r.evidence_state.replace('_', ' ')}]" for r in eligible)
     open_questions = [q.text for q in state.questions if q.status not in {"verified", "not_applicable"}]
     pending_items = [f"{r.title}: {r.description}" for r in unresolved]
@@ -408,7 +408,7 @@ def refresh_brief_evidence(state: ProjectState) -> None:
     for deliverable in state.brief.deliverables:
         requirement = by_requirement.get(str(deliverable.get("requirement_id", "")))
         if requirement:
-            deliverable["status"] = "confirmed" if requirement.status == "confirmed" and requirement.evidence_state in {"source_confirmed", "client_verified"} else "to_confirm"
+            deliverable["status"] = "excluded" if requirement.scope_status == "excluded" else ("confirmed" if requirement.scope_status == "active" and requirement.status == "confirmed" and requirement.evidence_state in {"source_confirmed", "client_verified"} else "to_confirm")
 
 
 def _prerequisites_satisfied(question: Question, questions: list[Question]) -> bool:
@@ -432,15 +432,6 @@ def _question_score_audit(question: Question) -> str:
 
 def clarification_queue(state: ProjectState) -> list[dict[str, Any]]:
     scenarios_by_id = {s.id: s for s in state.scenarios if s.status == "active"}
-    unresolved_scenario_ids = {
-        sid for q in state.questions
-        if q.status in {"open", "responded", "deferred"} and q.applicability != "not_applicable"
-        for sid in q.scenario_ids
-    }
-    answered_scenarios = {
-        sid for q in state.questions if q.status == "verified" for sid in q.scenario_ids
-        if sid not in unresolved_scenario_ids
-    }
     eligible = [
         q for q in state.questions
         if q.status in {"open", "responded"}
@@ -449,7 +440,9 @@ def clarification_queue(state: ProjectState) -> list[dict[str, Any]]:
     ]
     blockers = sorted([q for q in eligible if q.blocker], key=lambda q: (-q.severity, q.id))
     scored = [q for q in eligible if not q.blocker]
-    covered = set(answered_scenarios)
+    # Only scenarios actually reassessed as resolved or explicitly excluded are closed.
+    # A verified answer alone must never hide every risk linked to its question.
+    covered: set[str] = set()
     for blocker in blockers:
         covered.update(sid for sid in blocker.scenario_ids if sid in scenarios_by_id)
     selected: list[Question] = []
@@ -460,7 +453,7 @@ def clarification_queue(state: ProjectState) -> list[dict[str, Any]]:
         for q in remaining:
             unique_ids = list(dict.fromkeys(q.scenario_ids))
             new_ids = [sid for sid in unique_ids if sid not in covered and sid in scenarios_by_id]
-            marginal = sum(scenarios_by_id[sid].severity for sid in new_ids)
+            marginal = sum((scenarios_by_id[sid].residual_severity if scenarios_by_id[sid].residual_severity is not None else scenarios_by_id[sid].severity) for sid in new_ids)
             priority = marginal / max(1, q.effort)
             candidates.append((priority, marginal, q, new_ids))
         candidates.sort(key=lambda x: (x[0], x[1], x[2].severity, x[2].id), reverse=True)
@@ -499,7 +492,7 @@ def clarification_queue(state: ProjectState) -> list[dict[str, Any]]:
         output.append({
             **q.model_dump(), "rank": index,
             "priority": 1000 + q.severity if q.blocker else detail.get("priority", 0),
-            "marginal_coverage": detail.get("marginal_coverage", sum(s.severity for s in scenario_coverage) if q.blocker else 0),
+            "marginal_coverage": detail.get("marginal_coverage", sum((s.residual_severity if s.residual_severity is not None else s.severity) for s in scenario_coverage) if q.blocker else 0),
             "new_scenario_ids": detail.get("new_scenario_ids", scenario_ids),
             "coverage_count": len(scenario_coverage),
             "explanation": "Mandatory blocker. It is placed before scored questions, regardless of ratio." if q.blocker else detail.get("explanation", "Deferred because it adds no uncovered scenario.") ,
@@ -533,10 +526,10 @@ def clarification_queue(state: ProjectState) -> list[dict[str, Any]]:
 def readiness(state: ProjectState) -> dict[str, Any]:
     requirements = state.requirements
     questions = state.questions
-    active_conflicts = [r for r in requirements if "conflict" in r.tags]
+    active_conflicts = [r for r in requirements if r.scope_status == "active" and "conflict" in r.tags]
     not_applicable_requirement_ids = {q.requirement_id for q in questions if q.status == "not_applicable" and q.requirement_id}
-    estimate_gaps = [r for r in requirements if r.id not in not_applicable_requirement_ids and r.mandatory_for_estimate and not (r.status == "confirmed" and r.evidence_state in {"source_confirmed", "client_verified"})]
-    start_gaps = [r for r in requirements if r.id not in not_applicable_requirement_ids and r.mandatory_for_start and not (r.status == "confirmed" and r.evidence_state in {"source_confirmed", "client_verified"})]
+    estimate_gaps = [r for r in requirements if r.scope_status == "active" and r.id not in not_applicable_requirement_ids and r.mandatory_for_estimate and not (r.status == "confirmed" and r.evidence_state in {"source_confirmed", "client_verified"})]
+    start_gaps = [r for r in requirements if r.scope_status == "active" and r.id not in not_applicable_requirement_ids and r.mandatory_for_start and not (r.status == "confirmed" and r.evidence_state in {"source_confirmed", "client_verified"})]
     open_blockers = [q for q in questions if q.blocker and q.status not in {"verified", "not_applicable"}]
     responded_unverified = [q for q in questions if q.status == "responded"]
     conflicts = active_conflicts
@@ -573,6 +566,8 @@ def readiness(state: ProjectState) -> dict[str, Any]:
 def consistency_checks(state: ProjectState) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     for req in state.requirements:
+        if req.scope_status != "active":
+            continue
         if req.evidence_state in {"source_confirmed", "client_verified"} and not req.evidence_quote:
             checks.append({"id": uid(), "severity": "error", "title": f"{req.title} has no evidence", "detail": "Verified scope must retain a source quote or an approved client response."})
         if req.evidence_state in {"ai_proposed", "unresolved"} and req.status == "confirmed":
@@ -598,9 +593,9 @@ def consistency_checks(state: ProjectState) -> list[dict[str, Any]]:
 
 
 def build_brief_markdown(state: ProjectState) -> str:
-    confirmed = [r for r in state.requirements if r.status == "confirmed" and r.evidence_state in {"source_confirmed", "client_verified"}]
+    confirmed = [r for r in state.requirements if r.scope_status == "active" and r.status == "confirmed" and r.evidence_state in {"source_confirmed", "client_verified"}]
     not_applicable_requirement_ids = {q.requirement_id for q in state.questions if q.status == "not_applicable" and q.requirement_id}
-    pending = [r for r in state.requirements if r not in confirmed and r.id not in not_applicable_requirement_ids]
+    pending = [r for r in state.requirements if r.scope_status == "active" and r not in confirmed and r.id not in not_applicable_requirement_ids]
     lines = [f"# {state.name}", "", f"**Client:** {state.client or 'To be confirmed'}", f"**Project type:** {state.project_type}", "", "## Project summary", state.brief.summary or "To be confirmed", "", "## Objectives", state.brief.objectives or "To be confirmed", "", "## Confirmed scope"]
     lines.extend([f"- {r.title}: {r.description} _(Evidence: {r.evidence_state.replace('_', ' ')})_" for r in confirmed] or ["- No confirmed requirements yet."])
     lines += ["", "## Deliverables"]
