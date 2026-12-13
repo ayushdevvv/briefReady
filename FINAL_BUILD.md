@@ -4,13 +4,13 @@ This release merges the supplied new UI with the earlier finals modules, preserv
 
 ## Three commitments
 
-1. Agentic Client Discovery: Client messages → create a private link → open in a separate browser → answer a question → review pending response in owner workspace → approve a brief revision separately. Invite two stakeholders to the same decision to inspect conflict flags. Links expire and can be revoked. The next question is selected from the applicable queue; provider-assisted follow-ups are bounded. The offline fallback is rule based, not a general conversational reasoner.
-2. Multi-Branch Counterfactual: Analyse → What-if → choose three active scenarios → compare eight variants. Inspect affected deliverables, downstream decisions, conflicting effects and sensitivity. Confirm that the scope is unchanged. Risk and effort are heuristic indicators, not calibrated forecasts.
+1. Agentic Client Discovery: Client Discovery → create a private link → open in a separate browser → answer a question → review pending response in owner workspace → approve a brief revision separately. Invite two stakeholders to the same decision to inspect conflict flags. Links expire and can be revoked. The next question is selected from the applicable queue; provider-assisted follow-ups are bounded. The offline fallback is rule based, not a general conversational reasoner.
+2. Multi-Branch Counterfactual: Analyse → Stress Testing → choose three active scenarios → compare eight variants. Inspect affected deliverables, downstream decisions, conflicting effects and sensitivity. Confirm that the scope is unchanged. Risk and effort are heuristic indicators, not calibrated forecasts.
 3. Living Project Memory: Project memory → paste a new client message → inspect proposed additions, modifications or removals and linked impact → approve or dismiss → inspect version history and readiness. Matching is lexical, not a fully semantic contradiction detector. Approval is required; stale proposals are rejected. Modified decisions can reopen downstream validation. Historical snapshots are inspectable, not a general restore mechanism.
 
 ## Verified in this environment
 
-- 254 backend tests passed, including four HTTP journey tests against the real FastAPI app with isolated SQLite and no AI credentials.
+- 255 backend tests passed, including four HTTP journey tests against the real FastAPI app with isolated SQLite and no AI credentials.
 - Python compilation passed.
 - Graph data tests passed for scenarios 1–8, 12 additional scenarios, missing data, long descriptions and explicit dependencies.
 - Ten frontend source files passed TypeScript syntax transpilation. This is not semantic type checking.
@@ -31,3 +31,27 @@ Judge acceptance checklist (not claimed passed):
 ## Roadmap and limitations
 
 Collect the originally promised 50+ human-labelled requests and freeze a 30% holdout. Use the existing evaluation scripts to report actual relevance, recall, false positives and question applicability; do not report targets as results. Improve semantic contradiction detection, adaptive session routing, calibrated scenario estimates, explicit baseline sign-off, individual change-item approval and durable shared rate limiting. Existing initial baseline is source-confirmed scope, not proof of contractual client sign-off. Account and guest data use browser credentials; configure secrets and retention appropriately. A score of 100/100 cannot be guaranteed by source changes alone.
+
+## Dedicated finals workspace navigation
+
+Client Discovery, Stress Testing and Project Memory are separate sidebar destinations and overview shortcuts. Client messages remains the manual email/chat workflow; What-if simulation remains the individual scenario workflow. Client Discovery includes a refresh action, source answers, approval controls and saved conversation history. Stress Testing uses the existing combined-variant engine. No backend behavior was changed in this UI revision.
+
+Browser acceptance checks: open each destination from the sidebar and overview, check mobile navigation and empty projects, create a client link in one browser and answer in another, refresh and review the original response, compare three scenarios, and review a new scope message. Check narrow screens and keyboard navigation. Full production build and browser acceptance remain required.
+
+## Final hardening pass
+
+Invitation creation now checks available questions and selected focus; scope comparison requires a nonempty baseline and accepts short explicit instructions; scope approval asks for confirmation; public conversation status and errors are announced to assistive technology. Initial baseline labels distinguish evidence-backed scope from contractual sign-off. A regression test covers short removal requests.
+
+Research references: [NN/g usability heuristics](https://www.nngroup.com/articles/ten-usability-heuristics/) and [WCAG 2.2 input assistance](https://www.w3.org/TR/WCAG/#input-assistance). These informed design changes; no accessibility conformance claim is made.
+
+## Scoring traceability
+
+| Criterion | Points | Evidence to collect before submission |
+|---|---:|---|
+| Completeness | 25 | Complete the incognito request-to-brief journey and record remaining limitations. |
+| Three improvements | 20 | Demonstrate the three dedicated sections against the commitments above; report holdout metrics only after evaluation. |
+| Reliability | 20 | Run CI, deployed browser journeys, retry, empty and failure cases. |
+| Usability | 20 | Observe at least five intended users without coaching; record completion, time and errors. |
+| Documentation | 15 | Have a teammate perform clean setup from README; record commands and outcome. |
+
+Release gate: do not label a check passed without observed evidence. The offline npm install in this pass failed because zwitch was not cached.

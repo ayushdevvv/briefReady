@@ -109,7 +109,7 @@ def _sentence_candidates(message: str) -> list[str]:
     output: list[str] = []
     for part in raw:
         text = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", part).strip()
-        if len(_tokens(text)) >= 4 and text not in output:
+        if (len(_tokens(text)) >= 4 or (len(_tokens(text)) >= 2 and (_REMOVE.search(text) or _CHANGE.search(text) or _ADD.search(text)))) and text not in output:
             output.append(text[:1000])
     return output[:24]
 

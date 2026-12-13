@@ -24,7 +24,7 @@ export default function ClientDiscovery({ projectId, token }: Props) {
     setLoading(true)
     setError('')
     try { setSession(await api.getPublicDiscovery(projectId, token)) }
-    catch (err) { setError(err instanceof Error ? err.message : 'This link could not be opened.') }
+    catch (err) { setSession(null); setError(err instanceof Error ? err.message : 'This link could not be opened.') }
     finally { setLoading(false) }
   }
 
@@ -38,7 +38,7 @@ export default function ClientDiscovery({ projectId, token }: Props) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!answer.trim() || sending) return
+    if (answer.trim().length < 5 || sending || session?.completed) return
     setSending(true)
     setSent(false)
     setError('')
@@ -67,8 +67,8 @@ export default function ClientDiscovery({ projectId, token }: Props) {
         </div>
         {session.flags.length > 0 && <div className="discovery-review-note"><ShieldCheck size={15}/><div><strong>Some answers may need a little review.</strong><p>The project team will check your responses for consistency before updating the agreed project details.</p></div></div>}
         {session.completed ? <div className="discovery-complete"><CheckCircle2 size={22}/><div><strong>You're all set. Thank you.</strong><p>Your responses have been sent to the project team. They will review them before making any changes to the agreed scope.</p></div></div> : <form className="discovery-answer-form" onSubmit={submit}><label htmlFor="discovery-answer">Your answer</label><textarea id="discovery-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} rows={3} minLength={5} maxLength={6000} placeholder="Share the details or preference that best describes what you need…"/><div className="discovery-answer-actions"><span>Your response will be reviewed by the project team.</span><button type="submit" disabled={sending || answer.trim().length < 5}>{sending ? <><span className="discovery-button-spinner"/> Sending</> : <>Send answer <ArrowRight size={15}/></>}</button></div></form>}
-        {sent && <div className="discovery-sent-note"><CheckCircle2 size={14}/> Your response has been recorded.</div>}
-        {error && <div className="discovery-error">{error}</div>}
+        {sent && <div className="discovery-sent-note" role="status"><CheckCircle2 size={14}/> Your response has been recorded.</div>}
+        {error && <div className="discovery-error" role="alert">{error}</div>}
       </section>
       <footer className="discovery-footer"><ShieldCheck size={14}/> Your responses are used only to clarify this project. Nothing changes in the agreed scope until the project owner reviews and approves it.</footer>
     </main>

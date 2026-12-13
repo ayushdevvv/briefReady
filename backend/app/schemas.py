@@ -316,7 +316,7 @@ class ScopeChangeProposal(BaseModel):
 
 
 class ScopeCompareRequest(BaseModel):
-    message: str = Field(min_length=10, max_length=12000)
+    message: str = Field(min_length=5, max_length=12000)
 
 
 class ScopeChangeReviewRequest(BaseModel):

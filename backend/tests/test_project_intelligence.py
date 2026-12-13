@@ -77,3 +77,11 @@ def test_stale_scope_change_proposal_cannot_overwrite_a_newer_baseline():
     with pytest.raises(ValueError, match="baseline changed"):
         review_scope_change(state, second, approved=True, note="Must be compared again")
     assert second.status == "pending"
+
+
+def test_short_explicit_removal_is_detected_without_mutating_scope():
+    state = make_state()
+    target = next(r for r in state.requirements if r.title == 'Mobile friendly experience')
+    proposal = compare_scope_message(state, 'Remove mobile support.')
+    assert any(c.kind == 'removed' and c.matched_requirement_id == target.id for c in proposal.changes)
+    assert target.scope_status == 'active'

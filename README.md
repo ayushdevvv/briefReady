@@ -1,6 +1,20 @@
 # BriefReady
 
-Turns a client request into reviewed project scope: requirements, risks, what-if paths, client clarifications and a brief.
+> Know the scope before you quote it.
+
+AI-powered project pre-mortem and scope assurance for freelancers and small development teams. Built by Team NAVKALP for CodeAstra India 2026.
+
+[Open product](https://briefxready-jet.vercel.app/) · [Finals acceptance guide](FINAL_BUILD.md) · [Deployment](DEPLOYMENT.md)
+
+## Finals workspace
+
+| Dedicated section | What you can do |
+| --- | --- |
+| Client Discovery | Invite stakeholders, collect contextual answers and review conflicting replies. |
+| Stress Testing | Compare combinations of up to three unresolved scenarios without changing scope. |
+| Project Memory | Compare incoming requests with evidence-backed scope and approve versioned changes. |
+
+Start as a guest. Load the sample or paste your own request. No client account is required for an invitation.
 
 ## How it works
 
@@ -209,4 +223,4 @@ Freeze model, prompts and thresholds before the holdout run, and retire a holdou
 
 ## Finals features and verification
 
-See [FINAL_BUILD.md](FINAL_BUILD.md) for the three Round 3 commitments, judge journeys, actual test results and outstanding limitations. Combined comparisons are in What-if, private client conversations in Client messages, and scope change review in Project memory. The GitHub Actions workflow verifies backend tests and the frontend production build.
+See [FINAL_BUILD.md](FINAL_BUILD.md) for the three Round 3 commitments, judge journeys, actual test results and outstanding limitations. Combined comparisons are in **Stress Testing**, private client conversations in **Client Discovery**, and scope change review in **Project Memory**. What-if and Client messages retain their individual simulation and manual communication workflows. The GitHub Actions workflow verifies backend tests and the frontend production build.
