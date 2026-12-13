@@ -197,7 +197,7 @@ function AnalysePage({ project, onAnalyse, onSaveDraft, onUpdateRequirement, onN
   const attemptedDraftRef = useRef<string | null>(null)
   useEffect(() => { setDraft(project.request_text || STARTER_REQUEST); attemptedDraftRef.current = null }, [project.id, project.request_text])
   useEffect(() => {
-    if (busy || savingDraft || !draft.trim() || draft === project.request_text || attemptedDraftRef.current === draft) return
+    if (project.analysed || busy || savingDraft || draft.trim().length < 20 || draft === project.request_text || attemptedDraftRef.current === draft) return
     const timer = window.setTimeout(() => { attemptedDraftRef.current = draft; void onSaveDraft(draft) }, 850)
     return () => window.clearTimeout(timer)
   }, [draft, project.id, project.request_text, onSaveDraft, busy, savingDraft])
@@ -206,7 +206,7 @@ function AnalysePage({ project, onAnalyse, onSaveDraft, onUpdateRequirement, onN
       const timer = window.setTimeout(() => resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 220)
       return () => window.clearTimeout(timer)
     }
-  }, [project.analysed, project.updated_at, project.revision])
+  }, [project.analysed, project.id])
   const counts = {
     confirmed: project.requirements.filter((item) => item.status === 'confirmed').length,
     unclear: project.requirements.filter((item) => item.status === 'unclear').length,
@@ -217,9 +217,9 @@ function AnalysePage({ project, onAnalyse, onSaveDraft, onUpdateRequirement, onN
     <SectionHeading eyebrow="ANALYSE" title="Paste the client request" description="Paste the message as it arrived. Your analysis will stay connected to the exact wording." />
     <Card className="analyse-input-card" padding="lg">
       <div className="card-heading"><div><div className="eyebrow">CLIENT REQUEST</div><h2>What did they ask for?</h2><p>Keep the original language wherever possible. You can edit the starter text or replace it completely.</p></div><span className="source-tag"><LockKeyhole size={12}/> Private workspace</span></div>
-      <textarea className="request-input analyse-textarea" value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={(event) => { const next = event.relatedTarget as HTMLElement | null; if (!next?.closest('.request-footer') && draft.trim() && draft !== project.request_text) { attemptedDraftRef.current = draft; void onSaveDraft(draft) } }} disabled={savingDraft} placeholder="Paste the client request here..." aria-label="Original client request" />
+      <textarea className="request-input analyse-textarea" value={draft} onChange={(event) => setDraft(event.target.value)} onBlur={(event) => { const next = event.relatedTarget as HTMLElement | null; if (!project.analysed && !next?.closest('.request-footer') && draft.trim().length >= 20 && draft !== project.request_text) { attemptedDraftRef.current = draft; void onSaveDraft(draft) } }} maxLength={30000} disabled={savingDraft || busy} placeholder="Paste the client request here..." aria-label="Original client request" />
       <div className="request-footer"><span>{draft.trim().length.toLocaleString()} characters <span className="draft-save-state">{savingDraft ? '· Saving' : draft === project.request_text ? '· Saved' : '· Unsaved changes'}</span></span><div><Button variant="ghost" onClick={() => setDraft(STARTER_REQUEST)} disabled={savingDraft}>Use starter text</Button><Button icon={WandSparkles} onClick={() => onAnalyse(draft)} disabled={busy || savingDraft || draft.trim().length < 20}>{busy ? 'Analysing request' : project.analysed ? 'Analyse updated request' : 'Analyse request'}</Button></div></div>
-      <div className="analyse-note"><Info size={14}/><span>A starter request is prefilled to make it easier to begin. Replace it with the client's actual message or edit it to match. Your original text is saved with this project.</span></div>
+      <div className="analyse-note"><Info size={14}/><span>A starter request is prefilled to make it easier to begin. Replace it with the client's actual message or edit it to match. Your original text is saved with this project. After analysis, use Project Memory for client changes to preserve your history.</span></div>
     </Card>
     {!project.analysed && <div className="analyse-before-state"><div className="analyse-before-icon"><Activity size={20}/></div><div><strong>Your findings will appear here</strong><span>Requirements, unclear decisions, missing details, possible risks and the questions worth asking.</span></div></div>}
     {project.analysed && <section id="analysis-results" className="analysis-results" ref={resultsRef}>
@@ -381,6 +381,7 @@ function MultiBranchPanel({ project, onCompare, busy }: { project: ProjectState;
   }
   return <section className="multi-branch-section">
     <div className="scenario-section-heading"><div><span className="eyebrow">COMBINED PROJECT VARIANTS</span><h2>What happens when decisions interact?</h2><p>Choose up to three active risks. BriefReady will compare every A/B combination without changing the approved scope.</p></div><span className="micro-label">Up to 8 variants</span></div>
+    {!!activeScenarios.length && <div className="finals-examples"><strong>Explore a combination</strong><p>Start with the highest severity active risks, or select your own. All results are hypothetical.</p><div className="finals-actions">{[1,2,3].filter(n=>n<=activeScenarios.length).map(n=><Button key={n} size="sm" variant="secondary" disabled={busy || running} onClick={()=>setSelectedIds([...activeScenarios].sort((a,b)=>(b.residual_severity??b.severity)-(a.residual_severity??a.severity)).slice(0,n).map(x=>x.id))}>{n} {n===1?'risk':'risks'} · {2**n} outcomes</Button>)}</div></div>}
     <div className="multi-branch-picker">
       {activeScenarios.map((item) => <label className={cn('multi-branch-choice', selectedIds.includes(item.id) && 'selected')} key={item.id}>
         <input type="checkbox" checked={selectedIds.includes(item.id)} onChange={() => toggle(item.id)} disabled={!selectedIds.includes(item.id) && selectedIds.length >= 3}/>
@@ -486,7 +487,7 @@ function DiscoveryInvitePanel({ project, onCreate, onRevoke, busy }: { project: 
     {!project.analysed && <p className="helper-text">Analyse your client request first to create a guided conversation.</p>}
     {project.analysed && !eligibleQuestions.length && <p className="helper-text">No questions are ready to send. Review pending answers or resolve prerequisite decisions in Clarification Centre.</p>}
     <div className="discovery-invite-form"><div className="form-field"><label htmlFor="discovery-client-label">Client or stakeholder label</label><input id="discovery-client-label" className="text-input" value={clientLabel} onChange={(event) => setClientLabel(event.target.value)} placeholder="Client" maxLength={100}/></div><div className="form-field"><label htmlFor="discovery-target-question">Conversation focus</label><select id="discovery-target-question" className="text-input" value={targetQuestionId} onChange={(event) => setTargetQuestionId(event.target.value)}><option value="">Next priority decision</option>{eligibleQuestions.map((question) => <option key={question.id} value={question.id}>{question.category}: {question.text}</option>)}</select><small>Choose a specific decision when collecting input from multiple stakeholders. {!validFocus && eligibleQuestions.length > 0 && "Select an available decision to continue."}</small></div><div className="form-field"><label htmlFor="discovery-expiry">Link expiry</label><select id="discovery-expiry" className="text-input" value={expiry} onChange={(event) => setExpiry(event.target.value)}><option value="24">24 hours</option><option value="72">3 days</option><option value="168">7 days</option><option value="720">30 days</option></select></div><Button icon={Link2} onClick={() => void create()} disabled={busy || !clientLabel.trim() || !project.analysed || !eligibleQuestions.length || !validFocus}>Create discovery link</Button></div>
-    {newLink && <div className="discovery-created-link"><div><strong>Share this private link</strong><span>The full link is shown only now. Create a new link if you lose it.</span><code>{newLink}</code></div><Button icon={copyState ? Check : Copy} variant="secondary" onClick={() => void copy()}>{copyState ? 'Copied' : 'Copy link'}</Button></div>}
+    {newLink && <div className="discovery-created-link"><div><strong>Share this private link</strong><span>The full link is shown only now. Create a new link if you lose it.</span><code>{newLink}</code><a href={newLink} target="_blank" rel="noopener noreferrer">Open client conversation in a new tab</a></div><Button icon={copyState ? Check : Copy} variant="secondary" onClick={() => void copy()}>{copyState ? 'Copied' : 'Copy link'}</Button></div>}
     <div className="discovery-session-list"><div className="discovery-session-heading"><strong>Recent client sessions</strong><span>{sessions.length} saved</span></div>{sessions.length ? sessions.slice(0,8).map((session) => <div className="discovery-session-row" key={session.id}><div className="discovery-session-avatar">{session.client_label.slice(0,1).toUpperCase()}</div><div className="discovery-session-copy"><strong>{session.client_label}</strong><span>{session.messages?.length || session.turn_count || 0} conversation turns · Expires {formatDate(session.expires_at)}</span>{session.flags?.length ? <small>{session.flags.length} response consistency flag(s) for review</small> : null}</div><StatusPill status={session.revoked_at ? 'dismissed' : session.completed ? 'resolved' : 'open'} compact/>{!session.revoked_at && !session.completed && <Button size="sm" variant="ghost" onClick={() => void onRevoke(session.id)} disabled={busy}>Revoke</Button>}</div>) : <p className="muted">No client discovery sessions yet.</p>}</div>
     <p className="helper-text">Client answers are saved for owner review. They do not become verified decisions automatically. Share links are access credentials, so send them only to the intended stakeholder.</p>
   </Card>
@@ -581,7 +582,7 @@ function DeeperReviewPage({ project, onRun, onReview, busy }: { project: Project
   </div>
 }
 
-function ProjectMemoryPage({ project, onCompare, onReview, busy }: { project: ProjectState; onCompare: (message: string) => Promise<any>; onReview: (proposalId: string, approved: boolean, note: string) => Promise<void>; busy: boolean }) {
+function ProjectMemoryPage({ project, onCompare, onReview, busy, onNavigate }: { onNavigate: (page: Page) => void; project: ProjectState; onCompare: (message: string) => Promise<any>; onReview: (proposalId: string, approved: boolean, note: string) => Promise<void>; busy: boolean }) {
   const [message, setMessage] = useState('')
   const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({})
   const [comparing, setComparing] = useState(false)
@@ -595,6 +596,13 @@ function ProjectMemoryPage({ project, onCompare, onReview, busy }: { project: Pr
   }
   const baseline = project.scope_baseline
   const proposals = project.scope_change_proposals || []
+  const exampleTarget = baseline?.requirements?.find(item => String(item.title || '').trim())
+  const targetTitle = String(exampleTarget?.title || '')
+  const examples = targetTitle ? [
+    { label: 'Add a requirement', text: 'Add downloadable project activity reports for authorised users.' },
+    { label: 'Change a requirement', text: `Change ${targetTitle} to require owner approval before release.` },
+    { label: 'Remove a requirement', text: `Remove ${targetTitle}.` },
+  ] : []
   const pending = proposals.filter((item) => item.status === 'pending')
   const activeRequirements = project.requirements.filter((item) => item.scope_status === 'active' && item.status === 'confirmed')
   const timeline = [
@@ -609,24 +617,27 @@ function ProjectMemoryPage({ project, onCompare, onReview, busy }: { project: Pr
       <div className="memory-overview-card"><span>PENDING CHANGE REVIEWS</span><strong>{pending.length}</strong><small>Require your approval before applying</small></div>
       <div className="memory-overview-card"><span>RECORDED VERSIONS</span><strong>{project.versions?.length || 0}</strong><small>Saved project snapshots</small></div>
     </div>
-    {!baseline?.requirements?.length && <p className="helper-text">Analyse your original request first to establish a scope baseline.</p>}
+    {!baseline?.requirements?.length && <EmptyState icon={GitCompareArrows} title="Establish your scope first" detail="Analyse a request and confirm requirements before checking changes." action={<Button onClick={()=>onNavigate(project.analysed ? 'clarification' : 'analyse')}> {project.analysed ? 'Review decisions' : 'Analyse request'}</Button>}/>}
     <Card padding="lg" className="memory-compare-card">
       <div className="card-heading"><div><div className="eyebrow">CHECK A NEW CLIENT MESSAGE</div><h2>Did the project scope change?</h2><p>Paste a new request, email or message. BriefReady will compare it with the current evidence-backed baseline.</p></div><span className="communication-icon"><GitCompareArrows size={18}/></span></div>
-      <textarea className="text-area memory-message-input" aria-label="New client message" rows={5} value={message} onChange={(event) => setMessage(event.target.value)} placeholder={'Example: We no longer need the appointment calendar. Also add order tracking so customers can see delivery status.'}/>
-      <div className="memory-compare-actions"><span>Only a proposal is created. No project requirement changes until you approve it.</span><Button icon={GitCompareArrows} onClick={() => void compare()} disabled={busy || comparing || !baseline?.requirements?.length || message.trim().length < 5}>{comparing ? 'Comparing with baseline' : 'Compare with approved scope'}</Button></div>
+      {!!examples.length && <div className="finals-examples"><strong>Try a change against this project</strong><p>These sample messages use your current scope. Edit one before comparing; nothing is applied automatically.</p><div className="finals-actions">{examples.map(example=><Button key={example.label} variant="secondary" size="sm" disabled={busy || comparing} onClick={()=>setMessage(example.text)}>{example.label}</Button>)}</div></div>}
+      <textarea className="text-area memory-message-input" aria-label="New client message" rows={5} value={message} onChange={(event) => setMessage(event.target.value)} placeholder="Paste a new client message or choose an example above."/>
+      <div className="memory-compare-actions"><span>Only a proposal is created. No project requirement changes until you approve it.</span><Button icon={GitCompareArrows} onClick={() => void compare()} disabled={busy || comparing || !baseline?.requirements?.length || message.trim().length < 5}>{comparing ? 'Comparing with baseline' : 'Compare with current scope'}</Button></div>
     </Card>
+    {!!baseline?.requirements?.length && <Card padding="lg"><div className="card-heading"><div><h2>Current scope snapshot</h2><p>Source-confirmed and client-verified requirements in baseline v{baseline.version}. This is not a signed client agreement.</p></div></div><div className="finals-baseline">{baseline.requirements.map((item,index)=><details key={String(item.id || index)}><summary>{String(item.title || 'Requirement')}</summary><p>{String(item.description || '')}</p>{item.evidence_quote && <blockquote>{String(item.evidence_quote)}</blockquote>}<small>{item.evidence_state === 'client_verified' ? 'Client verified' : 'Source confirmed'}</small></details>)}</div></Card>}
     <section className="memory-proposals-section"><div className="scenario-section-heading"><div><span className="eyebrow">CHANGE REVIEW</span><h2>Scope change proposals</h2><p>Inspect every detected addition, modification or removal before applying it.</p></div><span className="micro-label">{proposals.length} saved</span></div>
       {proposals.length ? <div className="memory-proposal-list">{proposals.map((proposal) => <Card padding="lg" className="memory-proposal-card" key={proposal.id}>
         <div className="memory-proposal-head"><div><span className="eyebrow">BASELINE v{proposal.baseline_version} · {formatDate(proposal.created_at)}</span><h3>{proposal.summary}</h3></div><StatusPill status={proposal.status}/></div>
         <p className="memory-source-message">“{proposal.source_message}”</p>
         <div className="memory-change-list">{proposal.changes.map((change, index) => <div className="memory-change-item" key={`${proposal.id}-${index}`}>
           <div className={`memory-change-kind ${change.kind}`}>{change.kind === 'added' ? <Plus size={14}/> : change.kind === 'removed' ? <X size={14}/> : <RefreshCw size={14}/>} {change.kind}</div>
-          <div className="memory-change-copy">{change.previous_text && <div><small>PREVIOUS APPROVED SCOPE</small><p>{change.previous_text}</p></div>}<div><small>INCOMING CLIENT REQUEST</small><p>{change.incoming_text}</p></div><span>{Math.round(change.confidence * 100)}% heuristic match score · {change.reason}</span></div>
+          <div className="memory-change-copy">{change.previous_text && <div><small>PREVIOUS BASELINE</small><p>{change.previous_text}</p></div>}<div><small>INCOMING CLIENT REQUEST</small><p>{change.incoming_text}</p></div><span>{Math.round(change.confidence * 100)}% heuristic match score · {change.reason}</span></div>
         </div>)}</div>
         {proposal.impact && <div className="memory-change-list"><h4>Projected change impact</h4><p>{proposal.impact.effort_low_hours}–{proposal.impact.effort_high_hours}h indicative review effort · {proposal.impact.risk_points} affected risk points</p>{(["requirements", "decisions", "scenarios", "deliverables"] as const).map(key => <div key={key}><strong>{key}</strong><p>{proposal.impact?.[key]?.join(" · ") || "No linked items"}</p></div>)}</div>}
-        {proposal.status === 'pending' && <div className="memory-review-actions"><input className="text-input" value={reviewNotes[proposal.id] || ''} onChange={(event) => setReviewNotes((current) => ({ ...current, [proposal.id]: event.target.value }))} placeholder="Review note (optional)"/><Button variant="secondary" onClick={() => void onReview(proposal.id, false, reviewNotes[proposal.id] || '')} disabled={busy}>Dismiss</Button><Button icon={CheckCheck} onClick={() => { if (window.confirm("Apply all proposed changes to the current scope and save a new version?")) void onReview(proposal.id, true, reviewNotes[proposal.id] || '') }} disabled={busy}>Approve scope changes</Button></div>}
+        {proposal.status === 'pending' && proposal.changes.length > 0 && <div className="memory-review-actions"><input className="text-input" value={reviewNotes[proposal.id] || ''} onChange={(event) => setReviewNotes((current) => ({ ...current, [proposal.id]: event.target.value }))} placeholder="Review note (optional)"/><Button variant="secondary" onClick={() => void onReview(proposal.id, false, reviewNotes[proposal.id] || '')} disabled={busy}>Dismiss</Button><Button icon={CheckCheck} onClick={() => { if (window.confirm("Apply all proposed changes to the current scope and save a new version?")) void onReview(proposal.id, true, reviewNotes[proposal.id] || '') }} disabled={busy}>Approve scope changes</Button></div>}
+        {proposal.status === 'pending' && !proposal.changes.length && <div className="finals-examples"><p>No actionable change was detected. Check the wording manually; this is not proof that scope is unchanged.</p><Button variant="secondary" onClick={()=>void onReview(proposal.id,false,'No actionable change detected')} disabled={busy}>Dismiss review</Button></div>}
         {proposal.review_note && <p className="helper-text">Review note: {proposal.review_note}</p>}
-      </Card>)}</div> : <EmptyState icon={GitCompareArrows} title="No scope changes detected yet" detail="Paste a new client message above to compare it with the approved project baseline."/>}
+      </Card>)}</div> : <EmptyState icon={GitCompareArrows} title="No scope changes detected yet" detail="Paste a new client message above to compare it with the current project baseline."/>}
     </section>
     <Card padding="lg" className="memory-timeline-card"><div className="card-heading"><div><div className="eyebrow">PROJECT HISTORY</div><h2>Decisions and versions</h2><p>Important project events stay connected to the saved history.</p></div><span className="communication-icon"><History size={18}/></span></div>{timeline.length ? <div className="memory-timeline">{timeline.map((item) => <div className="memory-timeline-item" key={item.id}><span className={`memory-timeline-dot ${item.kind}`}/><div><strong>{item.title}</strong><p>{item.detail}</p><small>{formatDate(item.at)}</small></div></div>)}</div> : <p className="muted">Project versions and reviewed changes will appear here.</p>}</Card>
     <div className="bottom-trust"><ShieldCheck size={15}/> A detected change is only a proposal. The current scope baseline remains intact until you approve a revision.</div>
@@ -820,7 +831,7 @@ function ValidationPanel({ project, readinessData, onNavigate }: { project: Proj
     ['AI proposed', project.requirements.filter((r) => r.evidence_state === 'ai_proposed').length, 'firewall-ai'],
     ['Unresolved', project.requirements.filter((r) => r.evidence_state === 'unresolved').length, 'firewall-unresolved'],
   ]
-  return <div className="validation-layout"><div className="validation-gates">{readinessData ? <><GateCard title="Estimate readiness" gate={readinessData.gates.estimate} icon={Target} /><GateCard title="Development readiness" gate={readinessData.gates.development} icon={Boxes} /></> : <div className="inline-loading">Loading readiness…</div>}</div><div className="validation-columns"><Card><div className="card-heading"><div><div className="eyebrow">EVIDENCE CLASSIFICATION</div><h2>Assumption firewall</h2><p>Only two evidence states are eligible for confirmed scope.</p></div></div>{counts.map(([label, count, color]) => <div className="firewall-row" key={label as string}><span className={`firewall-dot ${color}`} />{label as string}<strong>{count as number}</strong></div>)}<div className="firewall-rule"><ShieldCheck size={15} /> AI proposed and unresolved claims are excluded from confirmed scope.</div></Card><Card><div className="card-heading"><div><div className="eyebrow">SCOPE CONSISTENCY</div><h2>Validation checks</h2><p>These checks validate scope integrity, not software execution.</p></div><span className="micro-label">{readinessData?.checks.length || 0} checks</span></div><div className="consistency-list">{readinessData?.checks.map((check) => <div className="consistency-row" key={check.id}><span className={cn('consistency-icon', check.severity)}>{check.severity === 'success' ? <Check size={14} /> : <AlertTriangle size={14} />}</span><div><strong>{check.title}</strong><p>{check.detail}</p></div></div>)}</div></Card></div><div className="validation-bottom"><Card><div className="card-heading"><div><div className="eyebrow">OPEN BLOCKERS</div><h2>Decisions still required</h2></div><Button variant="secondary" size="sm" onClick={() => onNavigate('clarification')}>Resolve decisions <ArrowRight size={13} /></Button></div>{project.questions.filter((q) => q.status !== 'verified' && q.status !== 'not_applicable').map((q) => <div className="blocker-row" key={q.id}><span className={q.blocker ? 'blocker-critical' : 'blocker-normal'}>{q.blocker ? <AlertTriangle size={14} /> : <CircleHelp size={14} />}</span><div><strong>{q.category}</strong><p>{q.text}</p></div><StatusPill status={q.status} compact /></div>)}{project.questions.every((q) => q.status === 'verified' || q.status === 'not_applicable') && <p className="muted">All current clarification questions are resolved.</p>}</Card></div></div>
+  return <div className="validation-layout"><div className="validation-gates">{readinessData ? <><GateCard title="Estimate readiness" gate={readinessData.gates.estimate} icon={Target} /><GateCard title="Development readiness" gate={readinessData.gates.development} icon={Boxes} /></> : <div className="inline-loading">Readiness is unavailable. Refresh project details to try again.</div>}</div><div className="validation-columns"><Card><div className="card-heading"><div><div className="eyebrow">EVIDENCE CLASSIFICATION</div><h2>Assumption firewall</h2><p>Only two evidence states are eligible for confirmed scope.</p></div></div>{counts.map(([label, count, color]) => <div className="firewall-row" key={label as string}><span className={`firewall-dot ${color}`} />{label as string}<strong>{count as number}</strong></div>)}<div className="firewall-rule"><ShieldCheck size={15} /> AI proposed and unresolved claims are excluded from confirmed scope.</div></Card><Card><div className="card-heading"><div><div className="eyebrow">SCOPE CONSISTENCY</div><h2>Validation checks</h2><p>These checks validate scope integrity, not software execution.</p></div><span className="micro-label">{readinessData?.checks.length || 0} checks</span></div><div className="consistency-list">{readinessData?.checks.map((check) => <div className="consistency-row" key={check.id}><span className={cn('consistency-icon', check.severity)}>{check.severity === 'success' ? <Check size={14} /> : <AlertTriangle size={14} />}</span><div><strong>{check.title}</strong><p>{check.detail}</p></div></div>)}</div></Card></div><div className="validation-bottom"><Card><div className="card-heading"><div><div className="eyebrow">OPEN BLOCKERS</div><h2>Decisions still required</h2></div><Button variant="secondary" size="sm" onClick={() => onNavigate('clarification')}>Resolve decisions <ArrowRight size={13} /></Button></div>{project.questions.filter((q) => q.status !== 'verified' && q.status !== 'not_applicable').map((q) => <div className="blocker-row" key={q.id}><span className={q.blocker ? 'blocker-critical' : 'blocker-normal'}>{q.blocker ? <AlertTriangle size={14} /> : <CircleHelp size={14} />}</span><div><strong>{q.category}</strong><p>{q.text}</p></div><StatusPill status={q.status} compact /></div>)}{project.questions.every((q) => q.status === 'verified' || q.status === 'not_applicable') && <p className="muted">All current clarification questions are resolved.</p>}</Card></div></div>
 }
 
 function RevisionsPanel({ project, onReview, busy }: { project: ProjectState; onReview: (id: string, approved: boolean) => Promise<void>; busy: boolean }) {
@@ -938,11 +949,10 @@ function App() {
     setBusy(true)
     try {
       const result = await action()
-      if (successMessage) notify(successMessage)
       if (project?.id) {
-        await loadProject(project.id)
-        await refreshProjects()
+        try { await loadProject(project.id); await refreshProjects() } catch { notify('Change saved, but the workspace could not refresh. Reopen the project to see the latest state.', 'info'); return result }
       }
+      if (successMessage) notify(successMessage)
       return result
     } catch (err) {
       notify(err instanceof Error ? err.message : 'The action could not be completed.', 'error')
@@ -953,7 +963,7 @@ function App() {
   }, [project?.id, loadProject, refreshProjects, notify])
 
   const handleSimulate = async (scenarioId: string, path: 'a' | 'b', answer: string) => {
-    if (!project) return null
+    if (!project) return <div className="connection-error"><Button onClick={()=>void handleLaunch()} icon={RefreshCw}>Open workspace</Button></div>
     setBusy(true)
     try {
       const result = await api.simulate(project.id, scenarioId, path, answer)
@@ -968,12 +978,12 @@ function App() {
   }
 
   const handleCompareCounterfactual = async (scenarioIds: string[]) => {
-    if (!project) return null
+    if (!project) return <div className="connection-error"><Button onClick={()=>void handleLaunch()} icon={RefreshCw}>Open workspace</Button></div>
     return await runAction(() => api.compareCounterfactual(project.id, scenarioIds), 'Combined project variants saved. Confirmed scope is unchanged.')
   }
 
   const handleCreateDiscovery = async (label: string, hours: number, questionId?: string) => {
-    if (!project) return null
+    if (!project) return <div className="connection-error"><Button onClick={()=>void handleLaunch()} icon={RefreshCw}>Open workspace</Button></div>
     return await runAction(() => api.createDiscoverySession(project.id, label, hours, questionId), 'Client discovery link created.')
   }
 
@@ -983,7 +993,7 @@ function App() {
   }
 
   const handleCompareScopeMessage = async (message: string) => {
-    if (!project) return null
+    if (!project) return <div className="connection-error"><Button onClick={()=>void handleLaunch()} icon={RefreshCw}>Open workspace</Button></div>
     return await runAction(() => api.compareScopeMessage(project.id, message), 'Potential scope changes identified. Review each proposal.')
   }
 
@@ -993,7 +1003,7 @@ function App() {
   }
 
   const handleDraftClientMessage = async (introduction: string) => {
-    if (!project) return null
+    if (!project) return <div className="connection-error"><Button onClick={()=>void handleLaunch()} icon={RefreshCw}>Open workspace</Button></div>
     return await runAction(() => api.draftClientMessage(project.id, introduction), 'Client message prepared.')
   }
 
@@ -1004,12 +1014,12 @@ function App() {
   }
 
   const handleExtractClientResponse = async (message: string) => {
-    if (!project) return null
+    if (!project) return <div className="connection-error"><Button onClick={()=>void handleLaunch()} icon={RefreshCw}>Open workspace</Button></div>
     return await runAction(() => api.extractClientResponse(project.id, message), 'Client reply saved for human review.')
   }
 
   const handleAgentRun = async (task: string, useResearch: boolean) => {
-    if (!project) return null
+    if (!project) return <div className="connection-error"><Button onClick={()=>void handleLaunch()} icon={RefreshCw}>Open workspace</Button></div>
     return await runAction(() => api.runAgent(project.id, task, useResearch), 'Research saved.')
   }
 
@@ -1102,11 +1112,12 @@ function App() {
   }, [project?.id, project?.request_text, busy, savingDraft, refreshProjects, notify])
 
   const handleAnalyse = async (requestText: string) => {
-    if (!project) return
+    if (!project || busy || savingDraft) return
+    if (project.analysed && requestText !== project.request_text && !window.confirm('Replacing the original request clears existing findings, conversations and version history. To preserve history, use Project Memory instead. Continue?')) return
     if (requestText.trim().length < 20) { notify('Add a little more detail to the client request before analysing.', 'error'); return }
     setBusy(true)
     try {
-      await api.updateProject(project.id, { request_text: requestText, name: project.name === 'New project' ? titleFromRequest(requestText) : project.name })
+      await api.updateProject(project.id, { request_text: requestText, confirm_replace: project.analysed && requestText !== project.request_text, name: project.name === 'New project' ? titleFromRequest(requestText) : project.name })
       await api.analyse(project.id)
       await loadProject(project.id)
       await refreshProjects()
@@ -1151,7 +1162,7 @@ function App() {
     await runAction(() => api.updateApplicability(project.id, questionId, 'applicable', 'Restored for clarification after scope review.'), 'Decision returned to the clarification queue.')
   }
   const handlePreview = async (questionId: string, answer: string) => {
-    if (!project) return null
+    if (!project) return <div className="connection-error"><Button onClick={()=>void handleLaunch()} icon={RefreshCw}>Open workspace</Button></div>
     try { return await api.previewAnswer(project.id, questionId, answer) } catch (err) { notify(err instanceof Error ? err.message : 'Preview failed.', 'error'); return null }
   }
   const handleSaveBrief = async (brief: BriefSection) => {
@@ -1226,9 +1237,9 @@ function App() {
   }
 
   if (view === 'landing') return <Landing onLaunch={() => void handleLaunch()} />
-  if (loading && !project) return <LoadingSpinner fullScreen title="BriefReady" messages={['Opening your workspace', 'Loading saved projects', 'Getting things ready']} />
+  if ((loading || busy) && !project && !error) return <LoadingSpinner fullScreen title="BriefReady" messages={['Opening your workspace', 'Loading saved projects', 'Getting things ready']} />
   if (error && !project) return <div className="connection-error"><div className="connection-card"><div className="brand-mark large">B</div><div className="eyebrow">WORKSPACE CONNECTION</div><h1>We could not open your workspace.</h1><p>{error}</p><Button onClick={() => void handleLaunch()} icon={RefreshCw}>Try again</Button><Button variant="ghost" onClick={() => {setView('landing');setError('')}}>Back to home</Button></div></div>
-  if (!project) return null
+  if (!project) return <div className="connection-error"><Button onClick={()=>void handleLaunch()} icon={RefreshCw}>Open workspace</Button></div>
 
   const selectedNav = navItems.find((item) => item.id === page)
   const openQuestions = project.questions.filter((item) => !['verified','not_applicable'].includes(item.status)).length
@@ -1237,28 +1248,31 @@ function App() {
     <aside className={cn('sidebar', sidebarCollapsed && 'sidebar-collapsed', mobileNavOpen && 'sidebar-mobile-open')}>
       <div className="sidebar-brand"><div className="brand-mark">B</div><div className="brand-wordmark"><strong>BriefReady</strong><span>PROJECT WORKSPACE</span></div><button className="collapse-control" onClick={()=>mobileNavOpen ? setMobileNavOpen(false) : setSidebarCollapsed((value)=>!value)} aria-label={mobileNavOpen ? 'Close navigation' : 'Collapse navigation'}><Menu size={18}/></button></div>
       <nav className="sidebar-nav">{navItems.map((item)=><div key={item.id}>{item.section&&<div className="nav-section-label">{item.section}</div>}<button className={cn('nav-item',page===item.id&&'active')} aria-current={page===item.id?'page':undefined} onClick={()=>{setPage(item.id);setMobileNavOpen(false)}}><item.icon size={17}/><span>{item.label}</span>{item.id==='clarification'&&openQuestions>0&&<b>{openQuestions}</b>}</button></div>)}</nav>
-      <div className="sidebar-bottom"><div className="sidebar-help"><div className="help-icon"><ShieldCheck size={15}/></div><div><strong>Your work is saved</strong><span>Return to this browser to continue</span></div></div><div className="team-identity account-identity"><div className="team-avatar">{account ? (account.display_name || account.email).slice(0,1).toUpperCase() : 'G'}</div><div><strong>{account ? (account.display_name || 'Your account') : 'Guest workspace'}</strong><span>{account ? account.email : 'Your projects stay in this browser'}</span></div>{account ? <button className="account-mini-action" onClick={handleLogout} title="Sign out" aria-label="Sign out"><LogOut size={15}/></button> : <button className="account-mini-action" onClick={()=>setAccountModalOpen(true)} title="Save across devices" aria-label="Save across devices"><UserPlus size={15}/></button>}</div></div>
+      <div className="sidebar-bottom"><div className="sidebar-help"><div className="help-icon"><ShieldCheck size={15}/></div><div><strong>Your work is saved</strong><span>Return to this browser to continue</span></div></div><div className="team-identity account-identity"><div className="team-avatar">{account ? (account.display_name || account.email).slice(0,1).toUpperCase() : 'G'}</div><div><strong>{account ? (account.display_name || 'Your account') : 'Guest workspace'}</strong><span>{account ? account.email : 'Access is linked to this browser'}</span></div>{account ? <button className="account-mini-action" onClick={handleLogout} title="Sign out" aria-label="Sign out"><LogOut size={15}/></button> : <button className="account-mini-action" onClick={()=>setAccountModalOpen(true)} title="Save across devices" aria-label="Save across devices"><UserPlus size={15}/></button>}</div></div>
     </aside>
-    <main className="main-shell">
-      <header className="topbar"><div className="topbar-left"><button className="mobile-nav-toggle" type="button" onClick={()=>window.matchMedia('(max-width: 820px)').matches ? setMobileNavOpen((open)=>!open) : setSidebarCollapsed((value)=>!value)} aria-label="Open or close navigation" aria-expanded={mobileNavOpen || !sidebarCollapsed}><Menu size={20}/></button><div className="breadcrumb"><span>BriefReady</span><ChevronRight size={13}/><strong>{project.name}</strong>{selectedNav&&<><ChevronRight size={13}/><span>{selectedNav.label}</span></>}</div></div><div className="topbar-right"><span className={cn('save-state',busy&&'save-state-busy')}>{busy?<RefreshCw size={12} className="spinner-icon"/>:<span/>}{busy?'Working':'Saved'}</span><button className="account-top-action" onClick={()=>account ? handleLogout() : setAccountModalOpen(true)}>{account ? <><UserRound size={13}/>{account.display_name || account.email}<LogOut size={12}/></> : <><UserPlus size={13}/>Save across devices</>}</button></div></header>
-      <div className="workspace-bar"><div className="workspace-bar-left"><span className="workspace-type">{project.project_type}</span><span className="workspace-dot">•</span><span className="workspace-client">{project.client||'No client added'}</span><span className="workspace-dot">•</span><span className="workspace-date">Updated {formatDate(project.updated_at)}</span></div><div className="workspace-bar-right"><span className="revision-label">REV {String(project.revision).padStart(3,'0')}</span><Button variant="secondary" size="sm" icon={Plus} onClick={()=>setNewProjectOpen(true)}>New project</Button></div></div>
+    <main className="main-shell" aria-busy={busy}>
+      <header className="topbar"><div className="topbar-left"><button className="mobile-nav-toggle" type="button" onClick={()=>window.matchMedia('(max-width: 820px)').matches ? setMobileNavOpen((open)=>!open) : setSidebarCollapsed((value)=>!value)} aria-label="Open or close navigation" aria-expanded={mobileNavOpen || !sidebarCollapsed}><Menu size={20}/></button><div className="breadcrumb"><span>BriefReady</span><ChevronRight size={13}/><strong>{project.name}</strong>{selectedNav&&<><ChevronRight size={13}/><span>{selectedNav.label}</span></>}</div></div><div className="topbar-right"><span className={cn('save-state',busy&&'save-state-busy')}>{busy?<RefreshCw size={12} className="spinner-icon"/>:<span/>}{busy?'Working':savingDraft?'Saving':'Workspace'}</span><button className="account-top-action" onClick={()=>account ? handleLogout() : setAccountModalOpen(true)}>{account ? <><UserRound size={13}/>{account.display_name || account.email}<LogOut size={12}/></> : <><UserPlus size={13}/>Save across devices</>}</button></div></header>
+      <div className="workspace-bar"><div className="workspace-bar-left"><span className="workspace-type">{project.project_type}</span><span className="workspace-dot">•</span><span className="workspace-client">{project.client||'No client added'}</span><span className="workspace-dot">•</span><span className="workspace-date">Updated {formatDate(project.updated_at)}</span></div><div className="workspace-bar-right"><Button variant="ghost" size="sm" icon={RefreshCw} disabled={busy || savingDraft} onClick={()=>void runAction(()=>api.getProject(project.id))}>Refresh</Button><span className="revision-label">REV {String(project.revision).padStart(3,'0')}</span><Button variant="secondary" size="sm" icon={Plus} onClick={()=>setNewProjectOpen(true)}>New project</Button></div></div>
+      {project.analysed && page !== 'settings' && <div className="finals-journey" aria-label="Project workflow">{([['analyse','Understand request'],['discovery','Ask client'],['stress','Compare risks'],['assurance','Prepare brief'],['memory','Track changes']] as [Page,string][]).map(([id,label],index)=><button key={id} type="button" aria-current={page===id?'step':undefined} className={page===id?'active':''} onClick={()=>setPage(id)}><span>{index+1}</span>{label}</button>)}</div>}
+      {!project.analysed && ['whatif','premortem','communication','review','clarification','assurance'].includes(page) && <div className="page-content"><EmptyState icon={FileCheck2} title="Start with a client request" detail="Analyse the original request first to unlock this workspace." action={<Button onClick={()=>setPage('analyse')}>Analyse request</Button>}/></div>}
       {page==='overview'&&<OverviewPage project={project} readinessData={readinessData} onNavigate={setPage}/>}
       {page==='analyse'&&<AnalysePage project={project} onAnalyse={handleAnalyse} onSaveDraft={handleSaveDraft} onUpdateRequirement={handleRequirementUpdate} onNavigate={setPage} busy={busy} savingDraft={savingDraft}/>}
-      {page==='whatif'&&<WhatIfPage project={project} onSimulate={handleSimulate} busy={busy}/>}
-      {page==='premortem'&&<PremortemPage project={project} onReviewScenario={async(scenarioId,status)=>{await runAction(()=>api.reviewScenario(project.id,scenarioId,status,status==='false_positive'?'Reviewed and excluded from risk ranking.':'Returned to active review.'),status==='false_positive'?'Scenario marked as not relevant.':'Scenario restored to review.')}}/>}
-      {page==='communication'&&<CommunicationPage project={project} onDraft={handleDraftClientMessage} onSaveDraft={handleSaveClientMessage} onExtract={handleExtractClientResponse} onVerify={handleVerify} onReject={handleReject} busy={busy}/>}
-      {page==='discovery'&&<DiscoveryPage key={project.id} project={project} onCreate={handleCreateDiscovery} onRevoke={handleRevokeDiscovery} onVerify={handleVerify} onReject={handleReject} onRefresh={()=>void runAction(()=>api.getProject(project.id),'Responses refreshed.')} busy={busy}/>}
+      {page==='whatif'&&project.analysed&&<WhatIfPage project={project} onSimulate={handleSimulate} busy={busy}/>}
+      {page==='premortem'&&project.analysed&&<PremortemPage project={project} onReviewScenario={async(scenarioId,status)=>{await runAction(()=>api.reviewScenario(project.id,scenarioId,status,status==='false_positive'?'Reviewed and excluded from risk ranking.':'Returned to active review.'),status==='false_positive'?'Scenario marked as not relevant.':'Scenario restored to review.')}}/>}
+      {page==='communication'&&project.analysed&&<CommunicationPage project={project} onDraft={handleDraftClientMessage} onSaveDraft={handleSaveClientMessage} onExtract={handleExtractClientResponse} onVerify={handleVerify} onReject={handleReject} busy={busy}/>}
+      {page==='discovery'&&!project.analysed&&<div className="page-content"><EmptyState icon={Users} title="Start with a client request" detail="Analyse a request to identify questions for your client." action={<Button onClick={()=>setPage('analyse')}>Analyse request</Button>}/></div>}
+      {page==='discovery'&&project.analysed&&<DiscoveryPage key={project.id} project={project} onCreate={handleCreateDiscovery} onRevoke={handleRevokeDiscovery} onVerify={handleVerify} onReject={handleReject} onRefresh={()=>void runAction(()=>api.getProject(project.id),'Responses refreshed.')} busy={busy}/>}
       {page==='stress'&&<div className="page-content"><SectionHeading eyebrow="STRESS TESTING" title="Compare possible project outcomes" description="Explore how unresolved decisions interact before committing to an estimate."/>{project.analysed?<MultiBranchPanel key={project.id} project={project} onCompare={handleCompareCounterfactual} busy={busy}/>:<EmptyState icon={GitMerge} title="Start with your client request" detail="Analyse the request to identify risks you can compare." action={<Button onClick={()=>setPage('analyse')}>Analyse request</Button>}/>}</div>}
-      {page==='review'&&<DeeperReviewPage project={project} onRun={handleAgentRun} onReview={handleAgentReview} busy={busy}/>}
-      {page==='memory'&&<ProjectMemoryPage project={project} onCompare={handleCompareScopeMessage} onReview={handleReviewScopeChange} busy={busy}/>}
-      {page==='clarification'&&<ClarificationPage project={project} queue={queue} onRecordResponse={handleRecordResponse} onVerify={handleVerify} onReject={handleReject} onEffort={handleEffort} onPreview={handlePreview} onReopen={async(id)=>{await runAction(()=>api.reopenQuestion(project.id,id),'Decision reopened. Related risks are active again.')}} onNotApplicable={handleNotApplicable} onRestore={handleRestoreQuestion} onAcceptSuggestion={handleAcceptAdaptiveSuggestion} onDismissSuggestion={handleDismissAdaptiveSuggestion} busy={busy}/>}
-      {page==='assurance'&&<AssurancePage project={project} readinessData={readinessData} onSaveBrief={handleSaveBrief} onExport={handleExport} onReviewRevision={handleRevisionReview} onSaveVersion={handleSaveVersion} onNavigate={setPage} busy={busy}/>}
+      {page==='review'&&project.analysed&&<DeeperReviewPage project={project} onRun={handleAgentRun} onReview={handleAgentReview} busy={busy}/>}
+      {page==='memory'&&<ProjectMemoryPage project={project} onNavigate={setPage} onCompare={handleCompareScopeMessage} onReview={handleReviewScopeChange} busy={busy}/>}
+      {page==='clarification'&&project.analysed&&<ClarificationPage project={project} queue={queue} onRecordResponse={handleRecordResponse} onVerify={handleVerify} onReject={handleReject} onEffort={handleEffort} onPreview={handlePreview} onReopen={async(id)=>{await runAction(()=>api.reopenQuestion(project.id,id),'Decision reopened. Related risks are active again.')}} onNotApplicable={handleNotApplicable} onRestore={handleRestoreQuestion} onAcceptSuggestion={handleAcceptAdaptiveSuggestion} onDismissSuggestion={handleDismissAdaptiveSuggestion} busy={busy}/>}
+      {page==='assurance'&&project.analysed&&<AssurancePage project={project} readinessData={readinessData} onSaveBrief={handleSaveBrief} onExport={handleExport} onReviewRevision={handleRevisionReview} onSaveVersion={handleSaveVersion} onNavigate={setPage} busy={busy}/>}
       {page==='settings'&&<SettingsPage project={project} onReset={handleReset} onDelete={handleDelete} busy={busy}/>}
-      <footer className="app-footer"><span>BriefReady</span><span>Your project scope, clearly understood</span><span>Private guest workspace</span></footer>
+      <footer className="app-footer"><span>BriefReady</span><span>Your project scope, clearly understood</span><span>{account ? 'Private account workspace' : 'Private guest workspace'}</span></footer>
     </main>
     <Modal open={newProjectOpen} title="Create a new project" onClose={()=>setNewProjectOpen(false)} wide><NewProjectForm onCreate={handleCreateProject} busy={busy} onCancel={()=>setNewProjectOpen(false)}/></Modal>
     <AccountModal open={accountModalOpen} onClose={()=>setAccountModalOpen(false)} onSubmit={handleAccountSubmit} busy={busy}/>
-    {busy&&<LoadingSpinner fullScreen title="BriefReady" messages={['Reviewing the request','Finding open decisions','Checking possible delivery risks','Preparing the results']}/>}
+    {busy&&<LoadingSpinner fullScreen title="BriefReady" messages={['Working on your request','Please keep this window open','Still working — this may take a moment']}/>}
     {toast&&<CenterToast message={toast.message} kind={toast.kind} onClose={()=>setToast(null)}/>}
   </div>
 }

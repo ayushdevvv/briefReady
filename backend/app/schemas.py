@@ -386,6 +386,7 @@ class CreateProjectRequest(BaseModel):
 
 
 class UpdateProjectRequest(BaseModel):
+    confirm_replace: bool = False
     name: str | None = Field(default=None, min_length=1, max_length=160)
     client: str | None = Field(default=None, max_length=160)
     project_type: str | None = None

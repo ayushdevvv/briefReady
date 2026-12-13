@@ -314,8 +314,12 @@ def get_project(project_id: str, db: Session = Depends(get_db)):
 def update_project(project_id: str, payload: UpdateProjectRequest, db: Session = Depends(get_db)):
     record = get_record(db, project_id)
     state = read_state(record)
-    updates = payload.model_dump(exclude_unset=True)
+    updates = payload.model_dump(exclude_unset=True, exclude={"confirm_replace"}, exclude_none=True)
     request_changed = "request_text" in updates and updates["request_text"] != state.request_text
+    if request_changed and state.analysed and not payload.confirm_replace:
+        raise HTTPException(status_code=409, detail="Replacing the original request clears project history. Confirm replacement or use Project Memory.")
+    if not updates or all(getattr(state, key) == value for key, value in updates.items()):
+        return state
     for key, value in updates.items():
         setattr(state, key, value)
         setattr(record, key, value)
@@ -358,8 +362,8 @@ async def analyse_project(project_id: str, request: Request, db: Session = Depen
         enforce_agent_rate_limit(request)
     record = get_record(db, project_id)
     state = read_state(record)
-    if len(state.request_text.strip()) < 10:
-        raise HTTPException(status_code=422, detail="Enter a client request with at least ten characters.")
+    if len(state.request_text.strip()) < 20:
+        raise HTTPException(status_code=422, detail="Enter a client request with at least twenty characters.")
     if state.analysed:
         return state
     ai_result = None
@@ -413,7 +417,7 @@ async def analyse_project(project_id: str, request: Request, db: Session = Depen
 @app.post("/api/projects/{project_id}/agent/run")
 async def run_agent(project_id: str, payload: AgentRunRequest, request: Request, db: Session = Depends(get_db)):
     if not settings.groq_api_key:
-        raise HTTPException(status_code=503, detail="The scope agent is not configured. Add GROQ_API_KEY to the backend environment.")
+        raise HTTPException(status_code=503, detail="Deeper review is temporarily unavailable. You can continue reviewing requirements and risks manually.")
     enforce_agent_rate_limit(request)
     record = get_record(db, project_id)
     state = read_state(record)
@@ -423,7 +427,7 @@ async def run_agent(project_id: str, payload: AgentRunRequest, request: Request,
         result = await asyncio.to_thread(run_scope_agent, state, payload.task, payload.use_research)
     except Exception as exc:
         # Do not return provider internals or prompts to the client.
-        raise HTTPException(status_code=502, detail=f"Agent workflow failed: {type(exc).__name__}. Check provider configuration and retry.") from exc
+        raise HTTPException(status_code=502, detail=f"Deeper review could not be completed. Please try again later.") from exc
     run = AgentRunRecord(
         id=uid(), task=payload.task, model=settings.groq_model, summary=str(result.get("summary", ""))[:6000],
         requirements=result.get("requirements", [])[:60], risks=result.get("risks", [])[:40],

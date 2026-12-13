@@ -224,3 +224,17 @@ Freeze model, prompts and thresholds before the holdout run, and retire a holdou
 ## Finals features and verification
 
 See [FINAL_BUILD.md](FINAL_BUILD.md) for the three Round 3 commitments, judge journeys, actual test results and outstanding limitations. Combined comparisons are in **Stress Testing**, private client conversations in **Client Discovery**, and scope change review in **Project Memory**. What-if and Client messages retain their individual simulation and manual communication workflows. The GitHub Actions workflow verifies backend tests and the frontend production build.
+
+## Explore the finals workflows
+
+After analysing a request, use the compact workflow navigation to move between discovery, stress testing, brief preparation and project memory. Each remains independently accessible in the sidebar. Client invitations can be opened in a separate tab for a real conversation. Stress testing offers quick selections of the highest severity active risks. Project Memory displays the actual baseline and evidence, with editable example messages derived from the current project. Comparing an example creates a real proposal, never an automatic scope update. A source-confirmed baseline is not a signed agreement.
+
+See [Finals acceptance](FINALS_ACCEPTANCE.md) for the independent judge test matrix, evidence to collect and remaining verification gaps.
+
+## Full product acceptance
+
+See [Full product QA](FULL_PRODUCT_QA.md) for module-by-module acceptance procedures and current verification limits.
+
+### Release verification
+
+Run `python -m pytest -q` from `backend` and `npm ci && npm run test:simulation && npm run build` from `frontend`. See [Full product acceptance](FULL_PRODUCT_QA.md) for the module-by-module manual checks and the latest verified results. Source replacement requires explicit confirmation; use Project Memory to retain scope history. Live provider and browser checks are separate from offline tests.

@@ -58,7 +58,7 @@ type ToastProps = {
 }
 
 export function CenterToast(props: ToastProps) {
-  const duration = 3800
+  const duration = props.kind === 'error' ? 9000 : 3800
 
   useEffect(function autoClose() {
     const timer = window.setTimeout(props.onClose, duration)
